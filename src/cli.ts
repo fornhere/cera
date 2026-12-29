@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+import path from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+import { CeraStore } from "./core/store.js";
+import { renderTabletWire } from "./core/format.js";
+import { runMcpStdio } from "./mcp/server.js";
+import {
+  getAgentTargets,
+  inspectAgents,
+  linkAgent,
+  resolveCeraMcpCommand,
+  unlinkAgent,
+} from "./integrator/agents.js";
+import { findRunningUiServer, openInBrowser, startUiServer } from "./ui/server.js";
+import { EntryKind } from "./core/types.js";
+
+const __filename = fileURLToPath(import.meta.url);
+
+function parseFlags(argv: string[]): { pos: string[]; flags: Record<string, string | boolean> } {
+  const pos: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const [key, ...inline] = a.slice(2).split("=");
+      if (inline.length) {
+        flags[key] = inline.join("=");
+        continue;
+      }
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, flags };
+}
+
+function printHelp(): void {
+  console.log(`cera — warm memory tablets for all your AI agents
+
+Quick start:
+  1. cera init                       Link installed AI agents (one-time)
+  2. cera ui                         Open the visual console in your browser
+  3. cera doctor                     Check linked agents & token savings
+
+Commands:
+  cera mcp [--lite]                  Start stdio MCP server, optionally with one initial tool
+  cera init [--agents a,b | --all]   Link agents (default: detected only). Flags: --lite, --dry-run, --no-rules, --no-open
+  cera unlink [--agents a,b]         Remove cera from selected agents (default: all linked)
+  cera doctor                        Show detected/linked agents, console status and token stats
+  cera ui [--port 4173] [--no-open]  Launch (or focus) the local Cera Console in your browser
+  cera map [--agent name] [--q query] [--tablet id] [--cold] [--page n]  Read the map or focus search
+  cera open <tablet> [--archive]                Open and warm a single tablet
+  cera save <tablet> <text> [--kind decision|fact|next|gotcha] [--resolve id1,id2] [--agent name]
+  cera handoff <tablet> [<to> <task>] [--from name]  List or send tasks
+  cera done <tablet> <handoffId>     Mark a handoff completed
+`);
+}
+
+async function promptYesNo(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(question)).trim().toLowerCase();
+    return answer === "" || answer === "y" || answer === "yes" || answer === "e" || answer === "evet";
+  } catch {
+    return false;
+  } finally {
+    rl.close();
+  }
+}
+
+async function launchConsole(opts: {
+  store: CeraStore;
+  port: number;
+  explicitPort: boolean;
+  noOpen: boolean;
+  fromInit?: boolean;
+}): Promise<void> {
+  if (!opts.explicitPort) {
+    const running = await findRunningUiServer(opts.store.rootDir);
+    if (running) {
+      console.log(`cera console is already running at ${running.url}`);
+      if (!opts.noOpen) {
+        if (openInBrowser(running.url)) console.log("Opened in your browser.");
+      }
+      return;
+    }
+  }
+
+  const handle = await startUiServer({
+    store: opts.store,
+    cliEntryAbsPath: path.resolve(__filename),
+    port: opts.port,
+  });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void handle.close().finally(() => process.exit(0));
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+
+  console.log(`cera console running at ${handle.url}`);
+  if (!opts.noOpen) {
+    openInBrowser(handle.url);
+  }
+  console.log(`storage: ${opts.store.rootDir}`);
+  console.log(
+    opts.fromInit
+      ? "Next time, run 'cera ui' anytime. Press Ctrl+C to stop."
+      : "Press Ctrl+C to stop."
+  );
+}
+
+async function main(): Promise<void> {
+  const { pos, flags } = parseFlags(process.argv.slice(2));
+  const cmd = pos[0] || "help";
+  const store = new CeraStore();
+
+  if (flags.help || pos.includes("-h")) {
+    printHelp();
+    return;
+  }
+
+  if (cmd === "mcp") {
+    await runMcpStdio(store, flags.lite === true);
+    return;
+  }
+
+  if (cmd === "help" || cmd === "-h" || cmd === "--help") {
+    printHelp();
+    return;
+  }
+
+  if (cmd === "map") {
+    if (flags.tablet !== undefined) {
+      if (typeof flags.tablet !== "string") throw new Error("Use --tablet id.");
+      if (flags.q === undefined) {
+        console.log(await store.resumeTablet(flags.tablet, { agent: typeof flags.agent === "string" ? flags.agent : "cli" }));
+        return;
+      }
+      if (typeof flags.q !== "string") throw new Error("Use --q query.");
+      const result = await store.searchMemory(flags.q, { tablet: flags.tablet,
+        agent: typeof flags.agent === "string" ? flags.agent : "cli",
+        page: flags.page === undefined ? 1 : Number(String(flags.page)) });
+      console.log(result.wire);
+      return;
+    }
+    const res = await store.getMap({
+      agent: typeof flags.agent === "string" ? flags.agent : "cli",
+      includeCold: Boolean(flags.cold),
+      query: typeof flags.q === "string" ? flags.q : undefined,
+      page: flags.page === undefined ? undefined : Number(String(flags.page)),
+    });
+    console.log(res.wire);
+    return;
+  }
+
+  if (cmd === "open") {
+    const id = pos[1];
+    if (!id) throw new Error("Usage: cera open <tablet>");
+    const res = await store.openTablet(id, {
+      agent: typeof flags.agent === "string" ? flags.agent : "cli",
+      includeArchive: Boolean(flags.archive),
+    });
+    if (!res) {
+      console.error(`Tablet '${id}' not found.`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(res.wire);
+    return;
+  }
+
+  if (cmd === "save") {
+    const tablet = pos[1];
+    const text = pos.slice(2).join(" ");
+    if (!tablet || !text) throw new Error("Usage: cera save <tablet> <text>");
+    const kind = (typeof flags.kind === "string" ? flags.kind : "fact") as EntryKind;
+    const resolveIds =
+      typeof flags.resolve === "string"
+        ? flags.resolve.split(",").map((s) => s.trim()).filter(Boolean)
+        : undefined;
+    const res = await store.saveEntry({
+      coalesceRetry: true,
+      tablet,
+      text,
+      kind,
+      agent: typeof flags.agent === "string" ? flags.agent : "cli",
+      summary: typeof flags.summary === "string" ? flags.summary : undefined,
+      title: typeof flags.title === "string" ? flags.title : undefined,
+      resolveIds,
+    });
+    const extra = [
+      res.duplicate ? "already saved" : "",
+      res.resolvedCount ? `resolved ${res.resolvedCount}` : "",
+      res.archivedThisWrite ? `cooled ${res.archivedThisWrite}` : "",
+    ].filter(Boolean);
+    console.log(
+      `SAVED ${res.tablet.id} rev:${res.tablet.rev} (${res.tablet.activeTokens} tok${extra.length ? `, ${extra.join(", ")}` : ""}) ${res.tablet.id}#${res.entry.id}`
+    );
+    return;
+  }
+
+  if (cmd === "handoff") {
+    const tablet = pos[1];
+    const to = pos[2];
+    const task = pos.slice(3).join(" ");
+    if (tablet && pos.length === 2) {
+      const view = await store.getTablet(tablet);
+      if (!view) throw new Error(`Tablet '${tablet}' not found.`);
+      console.log(renderTabletWire(view, { allTasks: true }));
+      return;
+    }
+    if (!tablet || !to || !task) throw new Error("Usage: cera handoff <tablet> <to> <task>");
+    const res = await store.addHandoff({
+      tablet,
+      from: typeof flags.from === "string" ? flags.from : "cli",
+      to,
+      task,
+    });
+    console.log(`HANDOFF #${res.handoff.id} on ${res.tablet.id}: ${res.handoff.from} -> ${res.handoff.to}: ${res.handoff.task}`);
+    return;
+  }
+
+  if (cmd === "done") {
+    const tablet = pos[1];
+    const id = pos[2];
+    if (!tablet || !id) throw new Error("Usage: cera done <tablet> <handoffId>");
+    const res = await store.completeHandoff({ tablet, handoffId: id, agent: "cli" });
+    if (!res) {
+      console.error(`Handoff #${id} not found.`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`DONE handoff #${id} on ${res.id}`);
+    return;
+  }
+
+  let filterSet: Set<string> | undefined;
+  if (cmd === "init" || cmd === "unlink") {
+    const allowed = cmd === "init" ? ["agents", "all", "dry-run", "no-rules", "no-open", "lite"] : ["agents"];
+    if (pos.length !== 1 || Object.keys(flags).some(key =>
+      !allowed.includes(key) || (key !== "agents" && flags[key] !== true)
+    )) throw new Error(`Invalid arguments for ${cmd}. Run 'cera help'.`);
+    if (flags.agents !== undefined) {
+      if (flags.all || typeof flags.agents !== "string") throw new Error("Expected --agents name[,name].");
+      filterSet = new Set(flags.agents.split(",").map(s => s.trim().toLowerCase()));
+      const targets = getAgentTargets();
+      for (const id of filterSet) {
+        if (!targets.some(t => t.id === id)) throw new Error(`Unknown agent '${id}'.`);
+      }
+    }
+  }
+
+  if (cmd === "init") {
+    const dryRun = Boolean(flags["dry-run"]);
+    const noOpen = Boolean(flags["no-open"]);
+    const allTargets = getAgentTargets();
+    const statuses = await inspectAgents();
+    const chosen = allTargets.filter((t) => {
+      if (filterSet) return filterSet.has(t.id);
+      if (flags.all) return true;
+      return statuses.find((s) => s.id === t.id)?.detected;
+    });
+
+    if (chosen.length === 0) {
+      console.log("No supported AI agents detected automatically. Use --agents claude-code,codex,cursor,antigravity or --all.");
+      const snippet = resolveCeraMcpCommand(path.resolve(__filename), flags.lite === true);
+      console.log("\nGeneric MCP config:\n" + JSON.stringify({ mcpServers: { cera: snippet } }, null, 2));
+      return;
+    }
+
+    for (const t of chosen) {
+      const res = await linkAgent(t, path.resolve(__filename), {
+        dryRun,
+        lite: flags.lite === true,
+        skipRules: Boolean(flags["no-rules"]),
+      });
+      console.log(
+        `${dryRun ? "[DRY-RUN]" : "[LINKED] "} ${t.label.padEnd(15)} -> ${res.configPath}${res.rulePath && !flags["no-rules"] ? ` (+rule)` : ""}`
+      );
+    }
+
+    if (!dryRun) {
+      console.log(`\nDone — linked ${chosen.length} ${chosen.length === 1 ? "agent" : "agents"}.`);
+      console.log("Console: run 'cera ui' anytime to check agents, tablets, handoffs & token savings.");
+      if (!noOpen && process.stdin.isTTY && process.stdout.isTTY) {
+        const shouldOpen = await promptYesNo("Open the Cera console in your browser now? [Y/n] ");
+        if (shouldOpen) {
+          await launchConsole({
+            store,
+            port: 4173,
+            explicitPort: false,
+            noOpen: false,
+            fromInit: true,
+          });
+        }
+      }
+    }
+    return;
+  }
+
+  if (cmd === "unlink") {
+    const allTargets = getAgentTargets();
+    for (const t of allTargets) {
+      if (filterSet && !filterSet.has(t.id)) continue;
+      const res = await unlinkAgent(t, { sharedTargets: allTargets });
+      if (res.removed) console.log(`[UNLINKED] ${t.label.padEnd(15)} -> ${res.configPath}`);
+    }
+    return;
+  }
+
+  if (cmd === "doctor") {
+    const [statuses, stats, tablets, runningUi] = await Promise.all([
+      inspectAgents(),
+      store.getStats(),
+      store.listTablets(),
+      findRunningUiServer(store.rootDir),
+    ]);
+    console.log(`cera home: ${store.rootDir}`);
+    if (stats.mcp) console.log(`MCP o200k_base · ${stats.mcp.calls} calls · ${stats.mcp.arguments} argument tokens · ${stats.mcp.replies} reply tokens`);
+    const usage = stats.warning ?? `calls: ${stats.totalCalls} | estimated savings: ${stats.savingsPct}% (${stats.tokensSaved} tok)`;
+    console.log(`tablets: ${tablets.length} (${tablets.filter((t) => t.band !== "cold").length} warm) | ${usage}\n`);
+    for (const s of statuses) {
+      const stateTag = s.linked ? "LINKED  " : s.detected ? "DETECTED" : "not found";
+      console.log(`  [${stateTag}] ${s.label.padEnd(15)} ${s.configPath}`);
+    }
+    console.log(
+      runningUi
+        ? `\nconsole: running at ${runningUi.url}`
+        : "\nconsole: run 'cera ui' to open the visual console"
+    );
+    return;
+  }
+
+  if (cmd === "ui") {
+    const explicitPort = typeof flags.port === "string";
+    const parsedPort = explicitPort ? Number(flags.port) : 4173;
+    await launchConsole({
+      store,
+      port: Number.isFinite(parsedPort) ? parsedPort : 4173,
+      explicitPort,
+      noOpen: Boolean(flags["no-open"]),
+    });
+    return;
+  }
+
+  throw new Error(`Unknown command '${cmd}'. Run 'cera help'.`);
+}
+
+main().catch((err) => {
+  console.error(`cera error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

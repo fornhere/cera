@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>cera — warm memory tablets</title>
+  <link rel="icon" href="/seal.webp" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/orbit.css" />
+  <link rel="stylesheet" href="/workspace.css" />
+</head>
+<body data-view="desk">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="cera-spectrum"><stop stop-color="#71e3ba"/><stop offset=".45" stop-color="#87a9ff"/><stop offset=".75" stop-color="#e887b9"/><stop offset="1" stop-color="#ffc05e"/></linearGradient>
+      <linearGradient id="cera-iris" x2=".8" y2="1"><stop stop-color="#fb9b88"/><stop offset=".48" stop-color="#ac9cfc"/><stop offset="1" stop-color="#85d6ff"/></linearGradient>
+    </defs>
+    <symbol id="i-library" viewBox="0 0 24 24"><path d="M3 6l9-4 9 4-9 4zM3 11l9 4 9-4M3 16l9 4 9-4"/></symbol>
+    <symbol id="i-mesh" viewBox="0 0 24 24"><path d="M9 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0m14 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0M4 14q0-6 5-8m6 0q5 2 5 8M8 19q4 2 8 0"/></symbol>
+    <symbol id="i-ledger" viewBox="0 0 24 24"><path d="M4 19v-6M10 19V5m6 14V9m6 10V2"/></symbol>
+    <symbol id="i-lens" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3"/></symbol>
+    <symbol id="i-pass" viewBox="0 0 24 24"><path d="M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5 19 19M19 5 5 19"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+    <symbol id="i-slot" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M13 2c1 6-6 7-3 12 2-1 4-3 5-6 8 7 4 14-3 14C5 22 2 16 6 10c0 2 1 3 1 3-1-4 3-6 6-11z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+  </svg>
+
+  <header class="float-mast">
+    <button class="brand" id="brandHome" title="Cera">
+      <span class="brand-crest" aria-hidden="true">
+        <svg viewBox="0 0 56 36" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="28" cy="21" rx="4.4" ry="8.5" fill="currentColor" fill-opacity=".14"/>
+          <path d="M24 18.2h8m-8.4 3.4h8.8m-8 3.4h7.2M26 11.4c-1-3-3.2-4.6-5.6-5.2M30 11.4c1-3 3.2-4.6 5.6-5.2"/>
+          <circle cx="28" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+          <path d="M23.5 16.5C15 11.5 6 12 3.2 15.8c-1.8 2.4 1 6.2 7.5 6.4 4.2.1 8.8-1 12.8-2.7"/>
+          <path d="M32.5 16.5C41 11.5 50 12 52.8 15.8c1.8 2.4-1 6.2-7.5 6.4-4.2.1-8.8-1-12.8-2.7"/>
+          <path d="M23.8 21.5c-5.4 2.2-11.2 4.4-11.2 7.4 0 2.1 2.8 3 6.2 1.8 2.5-.9 4.4-3.3 5-5.8"/>
+          <path d="M32.2 21.5c5.4 2.2 11.2 4.4 11.2 7.4 0 2.1-2.8 3-6.2 1.8-2.5-.9-4.4-3.3-5-5.8"/>
+        </svg>
+      </span>
+      <span class="brand-word">cera</span>
+    </button>
+
+    <!-- Untouched Center Sliding Pill Nav -->
+    <nav class="pill-nav" id="mainNav" aria-label="Workspace">
+      <span class="nav-glider" id="navGlider" aria-hidden="true"></span>
+      <button class="dock-btn active" data-view="desk" aria-current="page">
+        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><use href="#i-library"/></svg>
+        <span>Memory</span>
+      </button>
+      <button class="dock-btn" data-view="mesh">
+        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><use href="#i-mesh"/></svg>
+        <span>Agents</span>
+        <span class="nav-pill-count" id="navLinkedPill">—</span>
+      </button>
+      <button class="dock-btn" data-view="ledger">
+        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><use href="#i-ledger"/></svg>
+        <span>Usage</span>
+      </button>
+    </nav>
+
+    <div class="mast-right">
+      <button id="btnCommand" disabled class="orb-btn" title="Search (Ctrl/⌘ K)" aria-label="Search">
+        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><use href="#i-lens"/></svg>
+      </button>
+      <button id="btnNewTablet" disabled class="btn-obsidian">
+        <svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><use href="#i-add"/></svg>
+        <span>New tablet</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="syncError" role="alert" hidden>
+    <span id="syncMessage"></span>
+    <button type="button" id="retrySync">Retry</button>
+  </div>
+  <p id="loadingState" role="status">Loading memory…</p>
+
+  <!-- ======================================================================
+       HORIZONTAL 3-SLIDE GALLERY STAGE (Memory <-> Agents <-> Usage)
+       ====================================================================== -->
+  <div class="stage-viewport" id="stageViewport" hidden>
+    <div class="stage-track" id="stageTrack">
+      <!-- Slide 0: Memory (Featured memory and lists) -->
+      <section class="stage-slide active" data-slide="desk" id="slide-desk">
+        <div class="universe" id="universe">
+          <section class="sigil-stage" id="tabulaStage" tabindex="0" aria-label="Active memory tablet">
+            <div class="sigil-row">
+              <button type="button" class="tabula-arrow hidden" id="btnTabulaPrev" aria-label="Previous tablet">‹</button>
+              <button type="button" class="sigil-medallion" id="tabulaTablet"></button>
+              <button type="button" class="tabula-arrow hidden" id="btnTabulaNext" aria-label="Next tablet">›</button>
+            </div>
+            <div id="tabletBrief"></div>
+            <div class="tabula-dots hidden" id="tabulaDots" role="status" aria-label="Tablet position"></div>
+          </section>
+
+          <nav class="mobile-dock" id="mobileDock" aria-label="Memory lists">
+            <div class="dock-anchor">
+              <div class="droplet-pop left" id="dropletTablets" role="region" aria-label="Tablets" aria-hidden="true">
+                <div class="drop-card">
+                  <div class="drop-head">
+                    <h3>Tablets <span id="tabletTotal"></span></h3>
+                    <div class="drop-acts">
+                      <button type="button" class="drop-icon-btn" id="btnDropletAddTablet" title="New tablet" aria-label="New tablet">
+                        <svg class="icon" viewBox="0 0 24 24"><use href="#i-add"/></svg>
+                      </button>
+                      <button type="button" class="drop-icon-btn" data-close-droplet aria-label="Close">
+                        <svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="drop-body" id="dropletTabletsBody"></div>
+                </div>
+              </div>
+              <button type="button" class="md-pill" id="btnMobileTablets" aria-expanded="false" aria-controls="dropletTablets">
+                <span>Tablets</span>
+                <b id="mobileTabletsCount">0</b>
+              </button>
+            </div>
+
+            <div class="dock-anchor">
+              <div class="droplet-pop right" id="dropletHandoffs" role="region" aria-label="Tasks" aria-hidden="true">
+                <div class="drop-card">
+                  <div class="drop-head">
+                    <h3>Tasks <span id="taskTotal"></span></h3>
+                    <div class="drop-acts">
+                      <button type="button" class="drop-icon-btn" id="btnDropletAddHandoff" title="New task" aria-label="New task">
+                        <svg class="icon" viewBox="0 0 24 24"><use href="#i-add"/></svg>
+                      </button>
+                      <button type="button" class="drop-icon-btn" data-close-droplet aria-label="Close">
+                        <svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="drop-body" id="dropletHandoffsBody"></div>
+                </div>
+              </div>
+              <button type="button" class="md-pill" id="btnMobileHandoffs" aria-expanded="false" aria-controls="dropletHandoffs">
+                <span>Tasks</span>
+                <b id="mobileHandoffsCount">0</b>
+              </button>
+            </div>
+          </nav>
+        </div>
+      </section>
+
+      <!-- Slide 1: Agents (7-Agent Brass Astrolabe + Floating Agent Pill) -->
+      <section class="stage-slide" data-slide="mesh" id="slide-mesh" inert>
+        <div class="universe agents-stage">
+          <div class="agent-key">
+            <h2 id="agentCounts"></h2>
+            <div><span class="linked">Linked</span><span class="detected">Detected</span><span class="absent">Not detected</span></div>
+          </div>
+          <section class="orbit-center" id="deskOrbit" aria-label="7-agent astrolabe">
+            <div class="sky" id="sky" tabindex="0" aria-label="7-agent orbit dial">
+              <svg id="engraving" viewBox="-260 -260 520 520" aria-hidden="true"></svg>
+              <svg id="spokes" viewBox="-260 -260 520 520" aria-hidden="true"></svg>
+              <div id="nodes"></div>
+              <button class="hub" id="spin" title="Rotate" aria-label="Rotate agents">
+                <span class="hub-ring" aria-hidden="true"></span>
+                <img src="/seal.webp" alt="" />
+              </button>
+            </div>
+          </section>
+
+          <section class="agent-bar" id="view-mesh" aria-live="polite">
+            <div class="ab-pill" id="agentSpecSheet"></div>
+            <button type="button" class="ab-link-all" id="btnLinkAllDetected">Link all</button>
+          </section>
+          <div class="probe-info">
+            <button id="testCore" class="ab-ghost">Test Cera server</button>
+            <span id="coreResult" role="status"></span>
+            <p>Tests start a separate MCP process. Live agent sessions are unknown.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Slide 2: Usage (Roman Brass Libra Scale + Activity Pill) -->
+      <section class="stage-slide" data-slide="ledger" id="slide-ledger" inert>
+        <main class="usage-stage" id="view-ledger">
+          <section class="libra-wrap" aria-label="Token savings balance">
+            <div class="libra-head">
+              <details class="estimate">
+                <summary>Estimated token savings · All time</summary>
+                <p>Memory calls include reads, writes and task operations. Management events are listed separately in Activity. Based on estimated text length and schema costs. The comparison assumes full memory reads, 450 tokens saved per note and 800 per task assignment. Actual model usage may differ.</p>
+              </details>
+              <span id="mcpMeter" hidden></span>
+              <span class="lh-scope mono" id="libraScopeLabel">ALL AGENTS</span>
+              <div class="lh-row">
+                <strong class="lh-value" id="saveRate">—</strong>
+                <span class="lh-mult" id="libraMultiplier">saved</span>
+              </div>
+              <div class="lh-sub">
+                <span><b id="savings">—</b> saved</span>
+                <span>·</span>
+                <span><b id="sent">—</b> sent</span>
+                <span>·</span>
+                <span><b id="usageCalls">—</b> memory calls</span>
+              </div>
+            </div>
+
+            <div class="libra-stage" id="libraStage" role="button" tabindex="0" aria-label="Cycle agent savings on Roman balance scale" title="Click to compare agents">
+              <svg class="libra-svg" viewBox="-260 -175 520 355" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="brassV" x1="0" y1="-120" x2="0" y2="155" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#c9a462"/>
+                    <stop offset="45%" stop-color="#9e7d47"/>
+                    <stop offset="100%" stop-color="#6f562e"/>
+                  </linearGradient>
+                  <linearGradient id="brassH" x1="-160" y1="0" x2="160" y2="0" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#8b6d3c"/>
+                    <stop offset="50%" stop-color="#d5b272"/>
+                    <stop offset="100%" stop-color="#8b6d3c"/>
+                  </linearGradient>
+                  <linearGradient id="panBowl" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#caa665"/>
+                    <stop offset="100%" stop-color="#7c5f32"/>
+                  </linearGradient>
+                  <linearGradient id="waxTabletGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#f3d494"/>
+                    <stop offset="55%" stop-color="#d89d42"/>
+                    <stop offset="100%" stop-color="#b87624"/>
+                  </linearGradient>
+                  <linearGradient id="obsidianSlab" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#374841"/>
+                    <stop offset="100%" stop-color="#19231f"/>
+                  </linearGradient>
+                  <radialGradient id="waxAura" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#ebb04e" stop-opacity="0.34"/>
+                    <stop offset="65%" stop-color="#1e7a63" stop-opacity="0.10"/>
+                    <stop offset="100%" stop-color="#ebb04e" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+
+                <g id="libraEngraving"></g>
+
+                <ellipse cx="0" cy="154" rx="84" ry="7" fill="rgba(23,32,28,0.08)"/>
+
+                <g class="libra-pillar">
+                  <path d="M-56 152 h112 l-5 -7 h-102 Z" fill="url(#brassH)"/>
+                  <path d="M-42 145 h84 l-6 -8 h-72 Z" fill="url(#brassV)" opacity="0.92"/>
+                  <path d="M-24 137 h48 l-7 -10 h-34 Z" fill="url(#brassH)"/>
+                  <path d="M-5.5 127 L-3.2 -72 L3.2 -72 L5.5 127 Z" fill="url(#brassV)"/>
+                  <line x1="0" y1="-68" x2="0" y2="124" stroke="rgba(255,248,230,0.38)" stroke-width="1"/>
+                  <rect x="-9" y="106" width="18" height="3.2" rx="1.6" fill="#c9a462"/>
+                  <rect x="-7.5" y="18" width="15" height="2.8" rx="1.4" fill="#b38e51"/>
+                  <rect x="-8" y="-66" width="16" height="3.2" rx="1.6" fill="#c9a462"/>
+                  <path d="M-11 -78 A11 11 0 1 1 11 -78" stroke="#9e7d47" stroke-width="1.8" fill="none"/>
+                  <line x1="0" y1="-89" x2="0" y2="-132" stroke="#8f774d" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.55"/>
+                </g>
+
+                <g id="libraBeam" transform="translate(0,-78) rotate(0)">
+                  <path d="M0 -4 L-2.6 -36 L0 -48 L2.6 -36 Z" fill="#c4452b" opacity="0.88"/>
+                  <path d="M-158 0 Q-82 -5.5 0 -6.2 Q82 -5.5 158 0 Q82 4.2 0 4.8 Q-82 4.2 -158 0 Z" fill="url(#brassH)"/>
+                  <line x1="-148" y1="-1" x2="148" y2="-1" stroke="rgba(255,248,230,0.45)" stroke-width="0.8"/>
+                  <circle cx="-154" cy="0" r="4.2" fill="#fcfdfb" stroke="#8b6d3c" stroke-width="1.6"/>
+                  <circle cx="154" cy="0" r="4.2" fill="#fcfdfb" stroke="#8b6d3c" stroke-width="1.6"/>
+                  <path d="M-158 0 L-165 -2.5 L-165 2.5 Z" fill="#9e7d47"/>
+                  <path d="M158 0 L165 -2.5 L165 2.5 Z" fill="#9e7d47"/>
+                  <circle cx="0" cy="0" r="9.5" fill="#18221e" stroke="#d5b272" stroke-width="2"/>
+                  <circle cx="0" cy="0" r="3.4" fill="#c4452b"/>
+                </g>
+
+                <g id="libraLeftPan" transform="translate(-154,-78)">
+                  <circle cx="0" cy="4" r="2.2" fill="#8b6d3c"/>
+                  <line x1="0" y1="6" x2="-40" y2="86" stroke="#9e7d47" stroke-width="1.05" opacity="0.78"/>
+                  <line x1="0" y1="6" x2="0" y2="88" stroke="#9e7d47" stroke-width="0.9" opacity="0.52"/>
+                  <line x1="0" y1="6" x2="40" y2="86" stroke="#9e7d47" stroke-width="1.05" opacity="0.78"/>
+                  <g id="libraHeavyStack"></g>
+                  <path d="M-46 86 Q0 105 46 86 L42 91 Q0 108 -42 91 Z" fill="url(#panBowl)"/>
+                  <line x1="-44" y1="86" x2="44" y2="86" stroke="#dfc083" stroke-width="1.2" opacity="0.8"/>
+                  <text class="pan-kicker" x="0" y="118">WITHOUT CERA</text>
+                  <text class="pan-num" id="libraClassicTok" x="0" y="133">—</text>
+                </g>
+
+                <g id="libraRightPan" transform="translate(154,-78)">
+                  <circle cx="0" cy="4" r="2.2" fill="#8b6d3c"/>
+                  <line x1="0" y1="6" x2="-40" y2="86" stroke="#9e7d47" stroke-width="1.05" opacity="0.78"/>
+                  <line x1="0" y1="6" x2="0" y2="88" stroke="#9e7d47" stroke-width="0.9" opacity="0.52"/>
+                  <line x1="0" y1="6" x2="40" y2="86" stroke="#9e7d47" stroke-width="1.05" opacity="0.78"/>
+                  <circle class="wax-halo" cx="0" cy="70" r="34" fill="url(#waxAura)"/>
+                  <g class="cera-tablet-glyph" transform="translate(0, 74)">
+                    <rect x="-25" y="-13" width="50" height="22" rx="4.5" fill="url(#waxTabletGrad)" stroke="#9e6c24" stroke-width="1.1"/>
+                    <rect x="-20" y="-9" width="40" height="14" rx="2" fill="rgba(255,250,238,0.34)" stroke="rgba(140,90,20,0.35)" stroke-width="0.7"/>
+                    <line x1="-13" y1="-4" x2="8" y2="-4" stroke="#6f4915" stroke-width="1.1" stroke-linecap="round" opacity="0.55"/>
+                    <line x1="-13" y1="0.5" x2="2" y2="0.5" stroke="#6f4915" stroke-width="1.1" stroke-linecap="round" opacity="0.4"/>
+                    <circle cx="13" cy="1" r="4.2" fill="#c4452b"/>
+                    <circle cx="13" cy="1" r="1.6" fill="#f7d7cf" opacity="0.7"/>
+                  </g>
+                  <path d="M-46 86 Q0 105 46 86 L42 91 Q0 108 -42 91 Z" fill="url(#panBowl)"/>
+                  <line x1="-44" y1="86" x2="44" y2="86" stroke="#dfc083" stroke-width="1.2" opacity="0.8"/>
+                  <text class="pan-kicker cera" x="0" y="118">CERA</text>
+                  <text class="pan-num cera" id="libraCeraTok" x="0" y="133">—</text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="chrono-agents hidden" id="usageAgentChips" role="group" aria-label="Filter savings by agent"></div>
+          </section>
+
+          <section class="usage-bar" aria-label="Recent activity">
+            <div class="ub-pill">
+              <div class="ub-latest" id="usageLatest">
+                <span class="ub-dot" id="usageLatestDot" aria-hidden="true"></span>
+                <div class="ub-copy">
+                  <strong id="usageLatestTitle">No activity yet</strong>
+                  <span id="usageLatestSub">Waiting for agent calls</span>
+                </div>
+              </div>
+              <button type="button" class="ab-primary" id="btnOpenActivity">Activity <span id="usageActivityCount">0</span></button>
+            </div>
+          </section>
+        </main>
+      </section>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       TABLET DETAILS
+       ====================================================================== -->
+  <div class="drawer-veil hidden" id="diptychOverlay">
+    <div class="tablet-sheet" role="dialog" aria-modal="true" aria-labelledby="inspTitle">
+      <div class="ts-head">
+        <div class="ts-head-l" id="inspHeadingDisplay">
+          <span class="ts-seal-dot" aria-hidden="true"><img src="/seal.webp" alt="" /></span>
+          <h2 id="inspTitle">cera</h2>
+        </div>
+        <form class="meta-editor hidden" id="metaEditorForm">
+          <div class="me-fields">
+            <input id="editTitleInput" maxlength="64" placeholder="Tablet name" aria-label="Tablet name" required />
+            <input id="editSummaryInput" maxlength="120" placeholder="Short summary (optional)" aria-label="Short summary" />
+          </div>
+          <div class="me-actions">
+            <button type="submit" class="btn-obsidian sm">Save</button>
+            <button type="button" class="btn-ghost sm" id="btnCancelMeta">Cancel</button>
+          </div>
+        </form>
+        <div class="ts-head-r">
+          <div class="ts-menu-wrap">
+            <button type="button" class="icon-btn" id="btnTabletMenu" title="Options" aria-label="Options" aria-expanded="false" aria-haspopup="menu">
+              <svg class="icon" viewBox="0 0 24 24"><use href="#i-more"/></svg>
+            </button>
+            <div class="ts-menu hidden" id="tabletMenuPopover" role="menu">
+              <button type="button" class="ts-menu-item" id="btnEditMeta" role="menuitem">Edit title &amp; summary</button>
+              <button type="button" class="ts-menu-item" id="btnActSeal" role="menuitem"><span id="btnActSealLabel">Seal tablet</span></button>
+              <button type="button" class="ts-menu-item" id="btnCopyWireInline" role="menuitem">Copy MCP wire</button>
+              <div class="ts-menu-sep" role="separator"></div>
+              <button type="button" class="ts-menu-item danger" id="btnActDelete" role="menuitem"><span id="btnActDeleteLabel">Delete</span></button>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="btnCloseDiptych" title="Close (Esc)" aria-label="Close">
+            <svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <details class="tablet-info" id="tabletInfo">
+        <summary id="tabletOverview"></summary>
+        <div id="tabletFacts"></div>
+        <div class="info-actions">
+          <button type="button" class="ab-ghost" id="togglePin">Pin</button>
+          <label>Position <select id="slotSelect"></select></label>
+        </div>
+        <p>Heat falls with time. Pinning keeps a tablet hot. Mounted tablets stay warm. Sealing takes priority.</p>
+      </details>
+      <p id="sealedHint" hidden>Sealed · Use Options to unseal before writing. Tasks are off the default map.</p>
+      <div class="ts-nav" role="tablist" aria-label="Tablet sections">
+        <button type="button" class="sheet-tab active" data-stab="notes" role="tab" aria-selected="true">
+          Notes <span class="tab-count" id="stNotesCount">0</span>
+        </button>
+        <button type="button" class="sheet-tab" data-stab="handoffs" role="tab" aria-selected="false">
+          Tasks <span class="tab-count" id="stHandoffsCount">0</span>
+        </button>
+        <button type="button" class="sheet-tab" data-stab="archive" role="tab" aria-selected="false">
+          Archive <span class="tab-count" id="stArchiveCount">0</span>
+        </button>
+      </div>
+
+      <div class="ts-single">
+        <section class="sheet-pane" id="stab-archive" role="tabpanel">
+          <div class="ts-scroll" id="archiveList"></div>
+          <button type="button" class="ab-ghost" id="moreArchive">Load older notes</button>
+        </section>
+        <!-- Tab 1: Notes -->
+        <section class="sheet-pane active" id="stab-notes" role="tabpanel">
+          <div class="ts-scroll-wrap">
+            <div class="ts-scroll" id="entriesList"></div>
+          </div>
+          <form class="ts-composer" id="entryForm">
+            <div class="ts-input-row">
+              <textarea id="entryInput" rows="2" aria-label="Add a note" placeholder="Add a note…" required></textarea>
+              <select id="entryKindSelect" class="comp-select" aria-label="Note type">
+                <option value="fact" selected>Note</option>
+                <option value="decision">Decision</option>
+                <option value="next">Next</option>
+                <option value="gotcha">Warning</option>
+              </select>
+              <button type="submit" class="btn-obsidian sm">Add</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Tab 2: Tasks -->
+        <section class="sheet-pane" id="stab-handoffs" role="tabpanel">
+          <div class="ts-scroll-wrap">
+            <div class="ts-scroll" id="handoffsList"></div>
+          </div>
+          <form class="ts-composer" id="handoffForm">
+            <div class="ts-input-row">
+              <select id="handoffTo" class="comp-select" aria-label="Assign to agent"></select>
+              <textarea id="handoffInput" rows="2" maxlength="220" aria-label="Assign task" placeholder="Task for agent…" required></textarea>
+              <button type="submit" class="btn-obsidian sm">Save task</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- CERA BEESWAX-GLOW NEW TABLET MODAL -->
+  <div class="sheet-veil hidden" id="modalNew">
+    <div class="mini-sheet" role="dialog" aria-modal="true" aria-labelledby="newModalHeading">
+      <div class="ms-head">
+        <div class="ms-head-id">
+          <span class="ts-seal-dot" aria-hidden="true"><img src="/seal.webp" alt="" /></span>
+          <div>
+            <h2 id="newModalHeading">New tablet</h2>
+            <p class="ms-sub">Shared wax memory for a project or topic.</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="Close"><svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg></button>
+      </div>
+      <form id="newTabletForm" class="ms-form">
+        <div class="field">
+          <label class="field-label" for="newTitle">Tablet name</label>
+          <input id="newTitle" class="field-input" maxlength="64" placeholder="e.g. mobile-app, backend-api, profile" autocomplete="off" required />
+        </div>
+        <div class="field">
+          <label class="field-label" for="newText">First note</label>
+          <textarea id="newText" class="field-input" rows="3" placeholder="What should your agents know first?" required></textarea>
+        </div>
+        <div class="ms-foot">
+          <button type="button" class="btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn-obsidian">Create tablet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CERA BEESWAX-GLOW NEW HANDOFF MODAL -->
+  <div class="sheet-veil hidden" id="modalAssign">
+    <div class="mini-sheet" role="dialog" aria-modal="true" aria-labelledby="assignModalHeading">
+      <div class="ms-head">
+        <div class="ms-head-id">
+          <span class="ts-seal-dot" aria-hidden="true"><img src="/seal.webp" alt="" /></span>
+          <div>
+            <h2 id="assignModalHeading">New task</h2>
+            <p class="ms-sub">Saved locally for the recipient’s next memory check.</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="Close"><svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg></button>
+      </div>
+      <form id="assignForm" class="ms-form">
+        <div class="field-row">
+          <div class="field">
+            <label class="field-label" for="assignTablet">Tablet</label>
+            <select id="assignTablet" class="field-input" required></select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="assignAgent">Assign to</label>
+            <select id="assignAgent" class="field-input"></select>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="assignText">Task</label>
+          <textarea id="assignText" class="field-input" rows="3" maxlength="220" placeholder="What should the agent do next?" required></textarea>
+        </div>
+        <div class="ms-foot">
+          <button type="button" class="btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn-obsidian">Assign task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CERA BEESWAX-GLOW ACTIVITY MODAL -->
+  <div class="sheet-veil hidden" id="modalActivity">
+    <div class="journal-sheet" role="dialog" aria-modal="true" aria-labelledby="activitySheetTitle">
+      <div class="js-head">
+        <div class="js-head-l">
+          <span class="ts-seal-dot" aria-hidden="true"><img src="/seal.webp" alt="" /></span>
+          <h2 id="activitySheetTitle">Activity</h2>
+          <span class="ts-tok mono" id="activitySheetCount">0 events</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="js-body">
+        <div class="tape-list" id="timelineList"></div>
+        <button type="button" class="ab-ghost" id="olderEvents" hidden>Load earlier events</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MINIMAL SINGLE-COLUMN SEARCH (Just Input + Matches!) -->
+  <div class="search-veil hidden" id="modalCmd">
+    <div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
+      <div class="sb-head">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-lens"/></svg>
+        <input id="cmdInput" aria-label="Search" placeholder="Search notes, archive, tasks or agents…" autocomplete="off" />
+      </div>
+      <div class="sb-list" id="cmdResults"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

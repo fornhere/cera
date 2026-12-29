@@ -1,0 +1,177 @@
+import fs from "node:fs/promises";
+import type { TabletEntry } from "./types.js";
+import { writeFileAtomic } from "./lock.js";
+import { noteDigest } from "./format.js";
+
+function verifyRow<T>(row: T): T {
+  if (row && typeof row === "object" && "noteDigest" in row) {
+    if (row.noteDigest !== noteDigest([row as unknown as TabletEntry])) {
+      throw new Error("Archive note integrity check failed.");
+    }
+    Reflect.deleteProperty(row, "noteDigest");
+  }
+  return row;
+}
+
+// Caller holds the matching lock. Never join a new row to a valid or torn final line.
+export async function appendRows(file: string, rows: unknown[], targetRev?: number, revisions = 1): Promise<void> {
+  if (!rows.length) return;
+  const handle = await fs.open(file, "a+");
+  try {
+    const { size } = await handle.stat();
+    const last = Buffer.alloc(1);
+    if (size) await handle.read(last, 0, 1, size - 1);
+    const separator = size && last[0] !== 10 ? "\n" : "";
+    // Node's readLines also splits on these Unicode separators inside JSON strings.
+    const data = separator + rows.map(row => JSON.stringify(row)).join("\n")
+      .replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029") + "\n";
+    if (targetRev !== undefined) {
+      await writeFileAtomic(file + ".pending", JSON.stringify({ size, data, targetRev, revisions }));
+    }
+    await handle.appendFile(data, "utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+// The atomic Markdown rename is the commit point. The tablet lock covers both files.
+export async function persistOverflow(
+  file: string, entries: TabletEntry[], targetRev: number, commit: () => Promise<void>, revisions = 1
+): Promise<void> {
+  // A previous process may have appended the batch but stopped before the Markdown rename.
+  const tail = await readTail<TabletEntry>(file, entries.length);
+  const missing = entries.filter(e => !tail.some(old =>
+    old?.id === e.id && old.at === e.at && old.agent === e.agent && old.text === e.text && old.kind === e.kind
+  ));
+  await appendRows(file, missing.map(e => ({ ...e, noteDigest: noteDigest([e]) })), targetRev, revisions);
+  await commit();
+  // A failed cleanup must not turn a committed write into a retry.
+  if (missing.length) await fs.unlink(file + ".pending").catch(() => {});
+}
+
+export async function recoverOverflow(file: string, currentRev: () => Promise<number | undefined>): Promise<void> {
+  const pending = file + ".pending";
+  const raw = await fs.readFile(pending, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (raw === null) return;
+  const { size, data, targetRev, revisions = 1 } = JSON.parse(raw);
+  const rev = (await currentRev()) ?? 0;
+  const conflict = new Error(`Cannot safely recover archive ${file}. Files left unchanged.`);
+  if (!Number.isSafeInteger(size) || size < 0 || typeof data !== "string" ||
+      !Number.isSafeInteger(revisions) || revisions < 1 || revisions > 128 ||
+      !Number.isSafeInteger(targetRev) || (rev !== targetRev && rev !== targetRev - revisions)) throw conflict;
+
+  const handle = await fs.open(file, "r+");
+  try {
+    const length = (await handle.stat()).size - size;
+    const bytes = Buffer.from(data);
+    // Never truncate unrelated edits. A crash can split even a UTF-8 character.
+    if (length < 0 || length > bytes.length || (rev === targetRev && length !== bytes.length)) throw conflict;
+    const suffix = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(suffix, 0, length, size);
+    if (bytesRead !== length || !suffix.equals(bytes.subarray(0, length))) throw conflict;
+    if (rev !== targetRev && length) await handle.truncate(size);
+  } finally {
+    await handle.close();
+  }
+  await fs.unlink(pending);
+}
+
+// Decode complete lines only. A chunk boundary can split a UTF-8 character.
+export async function readTail<T>(file: string, limit: number): Promise<T[]> {
+  if (limit <= 0) return [];
+  const handle = await fs.open(file, "r").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!handle) return [];
+  try {
+    let end = (await handle.stat()).size;
+    const result: T[] = [];
+    let fragment = Buffer.alloc(0);
+    while (end > 0 && result.length < limit) {
+      const start = Math.max(0, end - 8192);
+      const block = Buffer.alloc(end - start);
+      const { bytesRead } = await handle.read(block, 0, block.length, start);
+      const data = Buffer.concat([block.subarray(0, bytesRead), fragment]);
+      let right = data.length;
+      while (right > 0 && result.length < limit) {
+        const newline = data.lastIndexOf(10, right - 1);
+        if (newline < 0 && start > 0) break;
+        const line = data.toString("utf8", newline + 1, right).trim();
+        if (line) {
+          try {
+            result.push(JSON.parse(line) as T);
+          } catch {
+            // An incomplete final record must not hide earlier complete records.
+          }
+        }
+        right = newline;
+      }
+      fragment = data.subarray(0, Math.max(0, right));
+      end = start;
+    }
+    return result.reverse().map(verifyRow);
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function readAllArchive<T>(file: string): Promise<T[]> {
+  const handle = await fs.open(file, "r").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!handle) return [];
+  const rows: T[] = [];
+  try {
+    for await (const line of handle.readLines()) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        rows.push(JSON.parse(trimmed) as T);
+      } catch {
+        // Skip incomplete rows just as readTail does.
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  return rows.map(verifyRow);
+}
+
+export class ArchiveCounts {
+  private counts = new Map<string, { size: number; modified: number; count: number }>();
+
+  async get(file: string): Promise<number> {
+    try {
+      const { size, mtimeMs } = await fs.stat(file);
+      const cached = this.counts.get(file);
+      if (cached && cached.size === size && cached.modified === mtimeMs) return cached.count;
+
+      const handle = await fs.open(file, "r");
+      let count = 0;
+      try {
+        for await (const line of handle.readLines()) {
+          if (!line.trim()) continue;
+          try {
+            JSON.parse(line);
+            count++;
+          } catch {
+            // Skip incomplete rows just as readTail does.
+          }
+        }
+      } finally {
+        await handle.close();
+      }
+      this.counts.set(file, { size, modified: mtimeMs, count });
+      return count;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      this.counts.delete(file);
+      return 0;
+    }
+  }
+}

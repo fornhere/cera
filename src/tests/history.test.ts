@@ -1,0 +1,202 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { CeraStore } from "../core/store.js";
+
+test("invalid IDs never address general and long IDs round-trip through the filename", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-id-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  await store.saveEntry({ tablet: "general", text: "keep" });
+  for (const tablet of ["", "  ", "!!!"]) {
+    await assert.rejects(store.saveEntry({ tablet, text: "wrong" }), /tablet ID/);
+    await assert.rejects(store.deleteTablet(tablet), /tablet ID/);
+  }
+  await assert.rejects(store.deleteTablet("general!"), /exact tablet ID/);
+  assert.equal((await store.getTablet("general"))?.rev, 1);
+  const id = "a".repeat(47);
+  const saved = await store.saveEntry({ tablet: id + " test", text: "long" });
+  assert.equal(saved.tablet.id, id);
+  assert.equal((await store.getTablet(id))?.entries[0].text, "long");
+  const file = path.join(store.tabletsDir, id + ".md");
+  const raw = await fs.readFile(file, "utf8");
+  await fs.writeFile(file, raw.replace(`"id": "${id}"`, `"id": "${id}-"`));
+  assert.equal((await store.getTablet(id))?.id, id);
+  assert.equal((await store.listTablets()).length, 2);
+});
+
+test("archive and activity tails keep Unicode and ordering across chunk boundaries", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-tail-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  await store.saveEntry({ tablet: "demo", text: "Ready" });
+  const file = path.join(store.archiveDir, "demo.jsonl");
+  const rows = Array.from({ length: 180 }, (_, i) => ({ text: i + "İçerik 🧭".repeat(18) }));
+  const raw = rows.map(r => JSON.stringify(r)).join("\r\n");
+  await fs.writeFile(file, raw);
+  assert.deepEqual(await store.readArchive("demo", 40), rows.slice(-40));
+  assert.deepEqual(await store.readArchive("demo", 200), rows);
+  assert.deepEqual(await store.readArchive("demo", 0), []);
+  assert.equal((await store.getTablet("demo"))?.archivedCount, 180);
+  await fs.appendFile(file, '\n{"text":"More"}\n');
+  assert.equal((await store.getTablet("demo"))?.archivedCount, 181);
+  await fs.writeFile(store.activityPath, raw + '\n{"text":');
+  assert.deepEqual(await store.getActivity(3), rows.slice(-3).reverse());
+  await store.getMap();
+  assert.equal((await store.getActivity(1))[0].action, "map");
+});
+
+test("retrying a spill skips a previously appended entry and keeps an unterminated last line", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-spill-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  const save = (i: number) => store.saveEntry({ tablet: "demo", text: String(i).repeat(220), summary: "S" });
+  for (let i = 1; i <= 6; i++) await save(i);
+  const before = await store.getTablet("demo");
+  const file = path.join(store.archiveDir, "demo.jsonl");
+  await fs.writeFile(file, JSON.stringify(before!.entries[0]));
+  await save(7);
+  await save(8);
+  await fs.appendFile(file, '{"id":');
+  await save(9);
+  const archived = await store.readArchive("demo");
+  assert.deepEqual(archived, before!.entries.slice(0, 3));
+  assert.equal((await store.getTablet("demo"))?.archivedCount, 3);
+});
+
+test("interrupted archival rolls back before the first search and a different retry", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-interrupted-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  const tablet = "demo";
+  const first = await store.saveEntry({ tablet, text: "İlk kayıt 🧭", summary: "S" });
+  const second = await store.saveEntry({ tablet, text: "İkinci kayıt" });
+  const file = path.join(store.archiveDir, "demo.jsonl");
+  const prior = JSON.stringify({ text: "Önceki 🧭" });
+  await fs.writeFile(file, prior);
+  // Exit without finally blocks, leaving the actual process lock behind.
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs/promises";
+    import { CeraStore } from "${new URL("../core/store.js", import.meta.url).href}";
+    const rename = fs.rename;
+    fs.rename = (from, to) => {
+      if (to.endsWith("demo.md")) process.exit(77);
+      return rename(from, to);
+    };
+    await new CeraStore(process.argv[1]).saveEntry({
+      tablet: "demo", text: "not committed", resolveIds: process.argv.slice(2),
+    });
+  `, dir, first.entry.id, second.entry.id], { encoding: "utf8" });
+  assert.equal(child.status, 77, child.stderr);
+  assert.match(await fs.readFile(file, "utf8"), /İkinci kayıt/);
+
+  const restarted = new CeraStore(dir);
+  const result = await restarted.searchMemory("kayıt");
+  assert.deepEqual(result.hits.map(hit => hit.source), ["entry", "entry"]);
+  assert.equal(await fs.readFile(file, "utf8"), prior);
+  assert.equal((await restarted.getTablet(tablet))?.archivedCount, 1);
+  await restarted.saveEntry({ tablet, text: "retry", resolveIds: [first.entry.id] });
+  assert.deepEqual(await restarted.readArchive(tablet), [JSON.parse(prior), first.entry]);
+  assert.deepEqual((await restarted.getTablet(tablet))?.entries.map(e => e.text), ["İkinci kayıt", "retry"]);
+});
+
+test("a failed first batch leaves no orphaned records after recovery", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-batch-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  const rename = fs.rename;
+  const failure = t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to.endsWith("demo.md")) throw new Error("interrupted rename");
+    return rename(from, to);
+  });
+  const text = Array.from({ length: 16 }, (_, i) => i + "x".repeat(200));
+  await assert.rejects(store.saveEntry({ tablet: "demo", text }), /interrupted rename/);
+  failure.mock.restore();
+  const restarted = new CeraStore(dir);
+  assert.deepEqual(await restarted.readArchive("demo"), []);
+  const saved = await restarted.saveEntry({ tablet: "demo", text });
+  assert.equal(saved.tablet.archivedCount + saved.tablet.entries.length, text.length);
+});
+
+test("a committed spill survives interrupted cleanup and concurrent readers", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-committed-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  const tablet = "demo";
+  const first = await store.saveEntry({ tablet, text: "keep once", summary: "S" });
+  const pending = path.join(store.archiveDir, "demo.jsonl.pending");
+  const unlink = fs.unlink;
+  const failure = t.mock.method(fs, "unlink", async (file: string) => {
+    if (file === pending) throw new Error("interrupted after rename");
+    return unlink(file);
+  });
+  await store.saveEntry({ tablet, text: "new", resolveIds: [first.entry.id] });
+  failure.mock.restore();
+  await fs.access(pending);
+  const [archive, view] = await Promise.all([
+    new CeraStore(dir).readArchive(tablet), new CeraStore(dir).getTabletWithArchive(tablet, 30),
+  ]);
+  assert.deepEqual(archive, [first.entry]);
+  assert.deepEqual(view?.archive, archive);
+  assert.deepEqual(view?.tablet.entries.map(e => e.text), ["new"]);
+  assert.equal(view?.tablet.archivedCount, 1);
+  await assert.rejects(fs.access(pending), { code: "ENOENT" });
+});
+
+test("a malformed or mismatched tablet cannot overwrite itself or another tablet", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-meta-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  await store.saveEntry({ tablet: "other", text: "keep" });
+  const file = path.join(store.tabletsDir, "broken.md");
+  for (const meta of ["{", '{"id":"other"}']) {
+    const raw = "---\n" + meta + "\n---\n# Broken";
+    await fs.writeFile(file, raw);
+    await assert.rejects(store.saveEntry({ tablet: "broken", text: "change" }), /broken/);
+    assert.equal(await fs.readFile(file, "utf8"), raw);
+    assert.equal((await store.getTablet("other"))?.rev, 1);
+  }
+});
+
+test("unrelated Markdown, damaged rows and truncated tablets cannot be silently replaced", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-rows-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  const file = path.join(store.tabletsDir, "demo.md");
+  await store.saveEntry({ tablet: "demo", title: "Two\nlines", text: "keep" });
+  await store.addHandoff({ tablet: "demo", from: "a", to: "b", task: "check" });
+  const md = await fs.readFile(file, "utf8");
+  await fs.writeFile(file, "\uFEFF" + md);
+  assert.equal((await store.getTablet("demo"))?.title, "Two lines");
+  for (const raw of ["", "# Personal note", md.split("## Handoffs")[0],
+    md.replace("|fact|", "|unknown|"), md.replace("a->b", "a b")]) {
+    await fs.writeFile(file, raw);
+    await assert.rejects(store.openTablet("demo"), /demo/);
+    await assert.rejects(store.saveEntry({ tablet: "demo", text: "add" }), /demo/);
+    await assert.rejects(store.deleteTablet("demo"), /demo/);
+    assert.equal(await fs.readFile(file, "utf8"), raw);
+  }
+  await assert.rejects(store.saveEntry({ tablet: "new", kind: "typo" as "fact", text: "bad" }), /kind/);
+  assert.equal(await store.getTablet("new"), null);
+});
+
+test("damaged counters stay intact and a failed activity log cannot turn a committed save into a failure", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cera-metrics-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new CeraStore(dir);
+  for (const raw of ['{"totalCalls":42,', '{"byAgent":{}}']) {
+    await fs.writeFile(store.statsPath, raw);
+    await store.saveEntry({ tablet: "demo", text: "keep" });
+    assert.match((await store.getStats()).warning ?? "", /stats.json/);
+    assert.equal(await fs.readFile(store.statsPath, "utf8"), raw);
+  }
+  assert.equal((await store.getActivity()).length, 2);
+  await fs.rename(store.activityPath, store.activityPath + ".old");
+  await fs.mkdir(store.activityPath);
+  await fs.rename(store.statsPath, store.statsPath + ".old");
+  assert.equal((await store.saveEntry({ tablet: "demo", text: "once" })).tablet.rev, 3);
+  assert.equal((await store.getTablet("demo"))?.entries.length, 3);
+});

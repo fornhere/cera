@@ -1,0 +1,59 @@
+{
+  "name": "cera-memory",
+  "version": "0.1.0",
+  "description": "Local shared memory for MCP agents with a compact project index, searchable archives and task handoffs.",
+  "type": "module",
+  "bin": {
+    "cera": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "files": [
+    "dist",
+    "!dist/tests/**",
+    "public",
+    "scripts/embed.py",
+    "scripts/install-embeddings.py",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "dev": "tsx src/cli.ts",
+    "test": "node --test dist/tests/*.test.js",
+    "test:dev": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lingobuilds/cera.git"
+  },
+  "homepage": "https://github.com/lingobuilds/cera#readme",
+  "bugs": {
+    "url": "https://github.com/lingobuilds/cera/issues"
+  },
+  "keywords": [
+    "mcp",
+    "ai-memory",
+    "second-brain",
+    "claude",
+    "codex",
+    "cursor",
+    "antigravity",
+    "token-efficient",
+    "local-first"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "js-tiktoken": "1.0.21",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
+  }
+}

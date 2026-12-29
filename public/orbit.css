@@ -1,0 +1,158 @@
+/* ==========================================================================
+   CERA 7-AGENT ASTROLABE — Pure Instrument (Zero Tabs, Zero Arrows, Zero Legend)
+   ========================================================================== */
+
+.orbit-center {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+.sky {
+  --angle: 0deg;
+  width: min(90vw, clamp(370px, 54dvh, 500px));
+  aspect-ratio: 1;
+  position: relative;
+  container-type: inline-size;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(238, 242, 248, 0.48) 0%, rgba(224, 232, 242, 0.14) 66%, transparent 96%);
+  transition: width 380ms var(--ease);
+}
+
+.sky > svg, #nodes {
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+#engraving { color: #8f774d; overflow: visible; }
+.satellites { animation: precess 115s linear infinite; }
+.petals-drift { animation: precessReverse 155s linear infinite; }
+@keyframes precess { to { transform: rotate(360deg); } }
+@keyframes precessReverse { to { transform: rotate(-360deg); } }
+
+#spokes { transform: rotate(var(--angle)); fill: none; stroke: currentColor; stroke-width: 1.05; }
+#spokes g { color: rgba(125, 141, 132, 0.36); stroke-dasharray: 2 5; }
+#spokes .detected { color: var(--honey); opacity: 0.85; stroke-dasharray: 3 4; }
+#spokes .linked, #spokes .verified { opacity: 1; color: var(--jade); stroke-dasharray: none; stroke-width: 1.5; }
+#spokes .chosen { opacity: 1; color: var(--wax); stroke-dasharray: none; stroke-width: 1.85; }
+#spokes circle { fill: currentColor; stroke: none; }
+#spokes :is(.linked, .verified, .chosen) circle { animation: transmit 3.3s ease-in-out infinite; }
+@keyframes transmit {
+  0%, 18% { transform: translate(8px, 52px); opacity: 0; }
+  52% { opacity: 1; transform: translate(0, 0); }
+  88%, 100% { transform: translate(7px, -44px); opacity: 0; }
+}
+
+.orb, #spokes { transition: transform 740ms cubic-bezier(0.22, 0.88, 0.24, 1); }
+.orb {
+  --turn: calc(var(--phase) + var(--angle));
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  pointer-events: auto;
+  width: 12.4%;
+  height: 12.4%;
+  transform:
+    translate(-50%, -50%)
+    rotate(var(--turn))
+    translateY(-288%)
+    rotate(calc(-1 * var(--turn)));
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  touch-action: manipulation;
+}
+
+.socket {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 90%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 20%, #2d3e36, #18221e 68%, #101714);
+  border: 1.5px solid rgba(209, 160, 82, 0.72);
+  transition: transform 220ms var(--ease-spring), box-shadow 220ms, border-color 220ms;
+  box-shadow: 0 0 0 3px var(--mineral), 0 8px 18px -5px rgba(18, 28, 24, 0.32);
+}
+.socket svg { width: 52%; height: 52%; }
+.orb:hover .socket, .orb:focus-visible .socket { transform: scale(1.12); }
+.orb.chosen .socket {
+  border-color: var(--honey-bright);
+  box-shadow: 0 0 0 3px var(--mineral), 0 0 0 5px var(--wax), 0 12px 24px -5px rgba(196, 69, 43, 0.36);
+}
+.orb.absent:not(.chosen) .socket { opacity: 0.72; }
+
+.absent { --signal: #8d9b93; }
+.detected { --signal: var(--honey); }
+.linked, .verified { --signal: var(--jade); }
+
+.socket::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  background: var(--signal);
+  border: 2px solid var(--mineral);
+}
+
+.orb-label {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 34cqw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+  font: 600 clamp(9.5px, 2.35cqw, 11.5px)/1.25 var(--sans);
+  background: rgba(252, 253, 251, 0.92);
+  border: 1px solid var(--line);
+  padding: 1.5px 7px;
+  border-radius: 999px;
+}
+.orb.chosen .orb-label { color: var(--ink); border-color: rgba(196, 69, 43, 0.34); background: #fff; }
+
+.hub {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 24%;
+  height: 24%;
+  border-radius: 50%;
+  padding: 2.5px;
+  background: linear-gradient(145deg, #dfaf62, #896026);
+  box-shadow: 0 0 0 4px var(--mineral), 0 14px 30px -8px rgba(24, 34, 30, 0.36);
+  transition: transform 300ms var(--ease-spring), box-shadow 260ms;
+}
+.hub img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.hub:enabled:hover { transform: scale(1.06) rotate(4deg); }
+.hub:enabled:active { transform: scale(0.95); }
+
+.hub-ring {
+  position: absolute;
+  inset: -6%;
+  border-radius: 50%;
+  border: 1.5px solid var(--wax);
+  pointer-events: none;
+  opacity: 0;
+}
+.hub.pulsing .hub-ring { animation: hubShockwave 700ms var(--ease) forwards; }
+@keyframes hubShockwave {
+  0% { opacity: 0.7; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.85); }
+}
+
+@media (max-width: 720px) {
+  .sky, body[data-view="mesh"] .sky { width: min(88vw, 310px); }
+}

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 220" fill="none">
+  <defs>
+    <linearGradient id="silk" x1="0" x2="1" y1=".8" y2=".2">
+      <stop stop-color="#a4662f" stop-opacity="0"/>
+      <stop offset=".37" stop-color="#df9847" stop-opacity=".5"/>
+      <stop offset=".66" stop-color="#ffdf99" stop-opacity=".93"/>
+      <stop offset="1" stop-color="#c27639" stop-opacity=".22"/>
+    </linearGradient>
+    <path id="strand" d="M-20 178C154 197 123 16 228 56S301 179 374 59"/>
+    <g id="bundle">
+      <use href="#strand"/>
+      <use href="#strand" transform="rotate(2 211 93)"/>
+      <use href="#strand" transform="rotate(4 211 93)"/>
+      <use href="#strand" transform="rotate(6 211 93)"/>
+    </g>
+  </defs>
+  <g stroke="url(#silk)" stroke-width=".82">
+    <use href="#bundle" transform="rotate(-38 211 93)"/>
+    <use href="#bundle" transform="rotate(-30 211 93)"/>
+    <use href="#bundle" transform="rotate(-22 211 93)"/>
+    <use href="#bundle" transform="rotate(-14 211 93)"/>
+    <use href="#bundle" transform="rotate(-6 211 93)"/>
+    <use href="#bundle" transform="rotate(2 211 93)"/>
+    <use href="#bundle" transform="rotate(10 211 93)"/>
+    <use href="#bundle" transform="rotate(18 211 93)"/>
+    <use href="#bundle" transform="rotate(26 211 93)"/>
+  </g>
+ </svg>

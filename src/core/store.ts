@@ -1,0 +1,1056 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
+import {
+  ActivityEvent,
+  CeraStats,
+  EntryKind,
+  Handoff,
+  SaveResult,
+  SearchHit,
+  SearchResult,
+  Tablet,
+  TabletEntry,
+  TabletView,
+} from "./types.js";
+import { persistOverflow, recoverOverflow, appendRows, ArchiveCounts, readAllArchive, readTail } from "./history.js";
+import { computeHeat } from "./heat.js";
+import { relatedTerms } from "./concepts.js";
+import { similarities } from "./embedding.js";
+import { recentProfile, resumeWire, ResumeState } from "./resume.js";
+import {
+  clampText,
+  entryPreview,
+  estimateTokens,
+  isEntryKind,
+  MAX_ENTRY_CHARS,
+  MAX_SUMMARY_CHARS,
+  MAX_TABLET_ACTIVE_CHARS,
+  measureEntriesChars,
+  normalizeForSearch,
+  noteDigest,
+  parseTabletMarkdown,
+  renderMapWire,
+  renderSearchWire,
+  renderTabletWire,
+  serializeTabletMarkdown,
+  slugify,
+  taskRoute,
+} from "./format.js";
+import { withFileLock, writeFileAtomic } from "./lock.js";
+
+/**
+ * Typical baseline overhead of a traditional 2nd-brain / Graph-RAG MCP server:
+ * ~3,600 tokens for 20-30 tool schemas + full-note retrieval across all tablets & archives.
+ */
+const TRADITIONAL_TOOL_SCHEMA_TOKENS = 3600;
+const CERA_TOOL_SCHEMA_TOKENS = 550;
+
+export function getDefaultCeraHome(): string {
+  return process.env.CERA_HOME || path.join(os.homedir(), ".cera");
+}
+
+function coolOverflow(tablet: Tablet): TabletEntry[] {
+  const overflow: TabletEntry[] = [];
+  while (tablet.entries.length > 1 &&
+    measureEntriesChars(tablet.entries) + tablet.summary.length > MAX_TABLET_ACTIVE_CHARS) {
+    // Keep the latest write and prefer retaining actionable next steps.
+    const older = tablet.entries.slice(0, -1);
+    let index = older.findIndex(e => e.kind === "fact");
+    if (index < 0) index = older.findIndex(e => e.kind !== "next");
+    if (index < 0) index = 0;
+    overflow.push(...tablet.entries.splice(index, 1));
+  }
+  return overflow;
+}
+
+function agentName(value: string): string {
+  const name = value.trim().toLowerCase();
+  if (!name || name.length > 64 || /[|()\r\n]|->/.test(name)) throw new Error("Invalid agent name.");
+  return name;
+}
+
+function shortId(): string {
+  // References must stay useful beyond a tablet's small active window.
+  return crypto.randomBytes(6).toString("hex");
+}
+
+export class CeraStore {
+  readonly rootDir: string;
+  readonly tabletsDir: string;
+  readonly archiveDir: string;
+  readonly locksDir: string;
+  readonly statsPath: string;
+  readonly activityPath: string;
+
+  constructor(rootDir = getDefaultCeraHome()) {
+    this.rootDir = rootDir;
+    this.tabletsDir = path.join(rootDir, "tablets");
+    this.archiveDir = path.join(rootDir, "archive");
+    this.locksDir = path.join(rootDir, ".locks");
+    this.statsPath = path.join(rootDir, "stats.json");
+    this.activityPath = path.join(rootDir, "activity.jsonl");
+  }
+
+  async ensureDirs(): Promise<void> {
+    await Promise.all([
+      fs.mkdir(this.tabletsDir, { recursive: true }),
+      fs.mkdir(this.archiveDir, { recursive: true }),
+      fs.mkdir(this.locksDir, { recursive: true }),
+    ]);
+  }
+
+  private tabletPath(id: string): string {
+    return path.join(this.tabletsDir, `${slugify(id)}.md`);
+  }
+
+  private archivePath(id: string): string {
+    return path.join(this.archiveDir, `${slugify(id)}.jsonl`);
+  }
+
+  private lockPath(name: string): string {
+    return path.join(this.locksDir, `${name}.lock`);
+  }
+
+  private readonly archiveCounts = new ArchiveCounts();
+
+  private withTabletLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
+    return withFileLock(this.lockPath(`tablet-${slug}`), async () => {
+      await recoverOverflow(this.archivePath(slug), async () => (await this.readTablet(slug))?.rev);
+      return fn();
+    });
+  }
+
+  async readArchive(id: string, limit = 20): Promise<TabletEntry[]> {
+    const slug = slugify(id);
+    return this.withTabletLock(slug, () => readTail<TabletEntry>(this.archivePath(slug), limit));
+  }
+
+  private async toView(tablet: Tablet): Promise<TabletView> {
+    const { heat, band } = computeHeat(tablet);
+    const activeChars = measureEntriesChars(tablet.entries) + tablet.summary.length;
+    const archivedCount = await this.archiveCounts.get(this.archivePath(tablet.id));
+    return {
+      ...tablet,
+      heat,
+      band,
+      activeChars,
+      activeTokens: estimateTokens(
+        tablet.summary + "\n" + tablet.entries.map((e) => `${e.kind} ${e.agent} ${entryPreview(e.text)}`).join("\n")
+      ),
+      archivedCount,
+    };
+  }
+
+  private async readTablet(id: string, listing = false): Promise<Tablet | null> {
+    try {
+      const raw = await fs.readFile(this.tabletPath(id), "utf8");
+      if (!/^\uFEFF?---/.test(raw)) {
+        if (listing) return null;
+        throw new Error(`Missing tablet metadata in ${id}. File left unchanged.`);
+      }
+      const tablet = parseTabletMarkdown(raw, id);
+      // Older writers truncated the metadata ID before a second slug pass on the filename.
+      if (tablet.id.length === 48 && tablet.id.endsWith("-") && tablet.id.replace(/-+$/, "") === id) {
+        tablet.id = id;
+      }
+      if (tablet.id !== id) throw new Error(`Tablet ID does not match file name: ${id}`);
+      return tablet;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  private async *tabletIds() {
+    await this.ensureDirs();
+    for (const file of await fs.readdir(this.tabletsDir)) {
+      if (!file.endsWith(".md")) continue;
+      const id = file.slice(0, -3);
+      if (!/^[a-z0-9_][a-z0-9_-]{0,47}$/.test(id) || id.endsWith("-")) continue;
+      yield id;
+    }
+  }
+
+  private async snapshot(id: string, limit: number, listing = false) {
+    return this.withTabletLock(id, async () => {
+      const tablet = await this.readTablet(id, listing);
+      if (!tablet) return null;
+      const archive = limit === Infinity
+        ? await readAllArchive<TabletEntry>(this.archivePath(id))
+        : await readTail<TabletEntry>(this.archivePath(id), limit);
+      return { tablet: await this.toView(tablet), archive };
+    });
+  }
+
+  async listTablets(): Promise<TabletView[]> {
+    const views: TabletView[] = [];
+    for await (const id of this.tabletIds()) {
+      const item = await this.snapshot(id, 0, true);
+      if (item) views.push(item.tablet);
+    }
+    views.sort((a, b) => {
+      if (a.slot !== null && b.slot === null) return -1;
+      if (a.slot === null && b.slot !== null) return 1;
+      if (a.slot !== null && b.slot !== null && a.slot !== b.slot) return a.slot - b.slot;
+      return b.heat - a.heat;
+    });
+    return views;
+  }
+
+  async getTablet(id: string): Promise<TabletView | null> {
+    return (await this.snapshot(slugify(id), 0))?.tablet ?? null;
+  }
+
+  async getTabletWithArchive(id: string, limit: number) {
+    return this.snapshot(slugify(id), limit);
+  }
+
+  // Caller holds the tablet lock. Only allocation needs the shared deck lock.
+  private async persistTablet(
+    tablet: Tablet, requested?: number | null | "auto", overflow: TabletEntry[] = [], revisions = 1
+  ): Promise<void> {
+    const persist = async () => {
+      const commit = () => writeFileAtomic(this.tabletPath(tablet.id), serializeTabletMarkdown(tablet));
+      if (!overflow.length) return commit();
+      await persistOverflow(this.archivePath(tablet.id), overflow, tablet.rev, commit, revisions);
+    };
+    if (requested === undefined || requested === null || tablet.sealed) {
+      if (requested === null || tablet.sealed) tablet.slot = null;
+      return persist();
+    }
+    const slots = [1, 2, 3, 4, 5, 6];
+    if (requested !== "auto" && !slots.includes(requested)) throw new Error("Choose a slot from 1 to 6.");
+    await withFileLock(this.lockPath("deck"), async () => {
+      // Only committed slot metadata matters here. Never acquire tablet locks inside the deck lock.
+      const used = new Set<number>();
+      for await (const id of this.tabletIds()) {
+        if (id === tablet.id) continue;
+        const other = await this.readTablet(id, true);
+        if (other && !other.sealed && other.slot !== null) used.add(other.slot);
+      }
+      if (requested === "auto") {
+        tablet.slot = slots.find((slot) => !used.has(slot)) ?? null;
+      } else {
+        if (used.has(requested)) throw new Error(`Slot ${requested} is already occupied.`);
+        tablet.slot = requested;
+      }
+      await persist();
+    });
+  }
+
+  /**
+   * Computes honest baseline token estimate for all stored knowledge if loaded the traditional way.
+   */
+  private async estimateTotalCorpusTokens(tablets: TabletView[]): Promise<number> {
+    let total = 0;
+    for (const t of tablets) {
+      // Traditional Markdown notes are typically ~4x verbose + include full archive history.
+      total += Math.max(250, t.activeTokens * 3 + t.archivedCount * 90);
+    }
+    return Math.max(1200, total);
+  }
+
+  /**
+   * Fast, zero-vector-DB local search across all tablets (warm, cold & sealed) and full cold archives.
+   */
+  async searchMemory(
+    query: string,
+    opts: { agent?: string; limit?: number; recordUsage?: boolean; page?: number; tablet?: string } = {}
+  ): Promise<SearchResult> {
+    const caller = opts.agent ? agentName(opts.agent) : undefined;
+    const semantic = /^~\s*\S/.test(query.trim());
+    const rawQuery = clampText(semantic ? query.trim().slice(1) : query, 120);
+    const scope = opts.tablet === undefined ? undefined : slugify(opts.tablet);
+    const normQuery = normalizeForSearch(rawQuery);
+    const reference = /^([a-z0-9_][a-z0-9_-]{0,47})#([a-f0-9]{6}|[a-f0-9]{12})$/.exec(normQuery);
+    const backlink = /^\[\[[a-z0-9_][a-z0-9_-]{0,47}\]\]$/.test(normQuery);
+    const terms = Array.from(
+      new Set(normQuery.split(/[^a-z0-9_#-]+/).filter((t) => t.length >= 2 || /^\d$/.test(t)))
+    );
+    const tablets: TabletView[] = [];
+    const related = relatedTerms(terms, !!scope);
+    const rank = semantic && !reference && !backlink;
+    const limit = Math.max(1, Math.min(20, opts.limit ?? (scope || rank ? 2 : 8)));
+    const page = opts.page ?? 1;
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Expected a positive page number.");
+
+    const scoreText = (haystack: string, entryId?: string): number => {
+      if (reference) return entryId === reference[2] ? 1 : 0;
+      if (backlink) return normalizeForSearch(haystack).includes(normQuery) ? 1 : 0;
+      if (!terms.length) return 0;
+      const norm = normalizeForSearch(haystack);
+      if (!norm) return 0;
+      let score = 0;
+      let matched = 0;
+      if (normQuery.length >= 3 && norm.includes(normQuery)) {
+        score += 8;
+      }
+      const words = norm.split(/[^a-z0-9_#-]+/);
+      for (const term of terms) {
+        if (words.some((w) => w === term || w.startsWith(term))) {
+          score += 3.5;
+          matched += 1;
+        } else if (norm.includes(term)) {
+          score += 1.5;
+          matched += 1;
+        }
+      }
+      const concepts = related?.(words) ?? 0;
+      if (matched === 0 && !concepts) return 0;
+      score += concepts * 1.4;
+      if (terms.length > 1 && matched === terms.length) score += 4;
+      return score;
+    };
+
+    let hits: SearchHit[] = [];
+    for await (const id of scope ? [scope] : this.tabletIds()) {
+      if (reference && reference[1] !== id) continue;
+      const item = await this.snapshot(id, Infinity, true);
+      if (!item) continue;
+      const { tablet: t, archive: archived } = item;
+      tablets.push(t);
+      const metaText = scope ? t.summary : `${t.id} ${t.title} ${t.summary} ${t.tags.join(" ")}`;
+      const prefix = scope ? "" : t.id + " ";
+      const metaScore = scoreText(metaText);
+      const start = hits.length;
+
+      for (const e of t.entries) {
+        const s = scoreText(`${prefix}${e.kind} ${e.agent} ${e.text}`, e.id);
+        if (s > 0 || rank) {
+          hits.push({
+            tabletId: t.id,
+            tabletTitle: t.title,
+            source: "entry",
+            entryId: e.id,
+            kind: e.kind,
+            agent: e.agent,
+            at: e.at,
+            sealed: t.sealed,
+            text: e.text,
+            score: s ? s + 0.8 : 0,
+          });
+        }
+      }
+
+      for (const h of t.handoffs) {
+        const s = scoreText(`${prefix}${taskRoute(h)} ${h.task}`, h.id);
+        if (s > 0) {
+          hits.push({
+            tabletId: t.id,
+            tabletTitle: t.title,
+            source: "handoff",
+            entryId: h.id,
+            agent: h.progress?.owner ?? h.to,
+            at: h.createdAt,
+            sealed: t.sealed,
+            text: `[${h.status}] ${taskRoute(h)}: ${h.task}`,
+            score: s + (h.status === "open" ? 1 : 0),
+          });
+        }
+      }
+
+      for (const a of archived) {
+        if (!a || typeof a.text !== "string") continue;
+        const s = scoreText(`${prefix}${a.kind || ""} ${a.agent || ""} ${a.text}`, a.id);
+        if (s > 0 || rank) {
+          hits.push({
+            tabletId: t.id,
+            tabletTitle: t.title,
+            source: "archive",
+            entryId: a.id,
+            kind: a.kind,
+            agent: a.agent,
+            at: a.at,
+            sealed: t.sealed,
+            text: a.text,
+            score: s,
+          });
+        }
+      }
+
+      // Prefer a matching source over its generated summary, before sorting and paging.
+      if (metaScore > 0 && !hits.slice(start).some(hit => backlink ||
+        (hit.source !== "handoff" && clampText(hit.text, MAX_SUMMARY_CHARS) === t.summary))) {
+        hits.push({
+          tabletId: t.id,
+          tabletTitle: t.title,
+          source: "summary",
+          at: t.updatedAt,
+          sealed: t.sealed,
+          text: t.summary || t.title,
+          score: metaScore + 2,
+        });
+      }
+    }
+
+    let warning = "";
+    if (rank && hits.length) {
+      try {
+        const scores = await similarities(this.rootDir, rawQuery, hits.map(h => h.text));
+        hits = hits.filter((hit, i) => {
+          if (hit.score < 8 && scores[i] < 0.35) return false;
+          hit.score = Math.min(1, hit.score / 16) + scores[i] * 2 + (hit.kind === "decision" ? 0.05 : 0);
+          return true;
+        });
+      } catch {
+        hits = hits.filter(h => h.score > 0);
+        warning = "MiniLM unavailable. Keyword results only.\n";
+      }
+    }
+    hits.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (b.at || "").localeCompare(a.at || "");
+    });
+    const top = hits.slice((page - 1) * limit, page * limit);
+    const hasMore = page * limit < hits.length;
+    const wire = warning + (page > 1 && !top.length ? "SEARCH: (no more results)" : renderSearchWire(rawQuery, top))
+      + (hasMore ? `\nMORE: page=${page + 1}` : "");
+    const tokensSent = estimateTokens(wire) + CERA_TOOL_SCHEMA_TOKENS;
+    const corpusTokens = await this.estimateTotalCorpusTokens(tablets);
+    const baseline = TRADITIONAL_TOOL_SCHEMA_TOKENS + corpusTokens;
+    const tokensSaved = Math.max(0, baseline - tokensSent);
+
+    if (opts.recordUsage !== false) await this.recordMetric({
+      agent: caller || "user",
+      action: "map",
+      detail: `search "${clampText(rawQuery, 40)}" (${top.length} hits)`,
+      tokensSent,
+      tokensSaved,
+    });
+
+    return { query: rawQuery, hits: top, hasMore, wire, tokensSent, tokensSaved };
+  }
+
+  async getMap(opts: { agent?: string; includeCold?: boolean; query?: string; page?: number } = {}): Promise<{
+    wire: string;
+    tablets: TabletView[];
+    tokensSent: number;
+    tokensSaved: number;
+    hits?: SearchHit[];
+  }> {
+    if (opts.query && opts.query.trim()) {
+      const res = await this.searchMemory(opts.query, { agent: opts.agent, page: opts.page });
+      return {
+        wire: res.wire,
+        tablets: await this.listTablets(),
+        tokensSent: res.tokensSent,
+        tokensSaved: res.tokensSaved,
+        hits: res.hits,
+      };
+    }
+
+    const caller = opts.agent ? agentName(opts.agent) : undefined;
+    const tablets = await this.listTablets();
+    const wire = renderMapWire(tablets, {
+      forAgent: caller,
+      includeCold: opts.includeCold,
+      page: opts.page,
+    });
+    const tokensSent = estimateTokens(wire) + CERA_TOOL_SCHEMA_TOKENS;
+    const corpusTokens = await this.estimateTotalCorpusTokens(tablets);
+    const baseline = TRADITIONAL_TOOL_SCHEMA_TOKENS + corpusTokens;
+    const tokensSaved = Math.max(0, baseline - tokensSent);
+
+    await this.recordMetric({
+      agent: caller || "user",
+      action: "map",
+      detail: `${tablets.filter((t) => t.band !== "cold").length} warm tablets`,
+      tokensSent,
+      tokensSaved,
+    });
+
+    return { wire, tablets, tokensSent, tokensSaved };
+  }
+
+  private readonly recentReads = new Map<string, ResumeState>();
+  private readonly batches = new Map<string, { slug: string; ids: string[]; rev: number; hashes: (string | null)[] }>();
+
+  // A revision alone cannot prove this agent has seen these sources on this server.
+  async readNotes(id: string | undefined, refs: string[] | string, agent?: string, since?: number) {
+    const caller = agentName(agent || "user");
+    const tablet = id === undefined ? undefined : slugify(id);
+    const watch = typeof refs === "string" ? refs
+      : "@" + crypto.createHash("sha256").update(JSON.stringify([tablet, refs])).digest("base64url").slice(0, 12);
+    const key = JSON.stringify([caller, watch]);
+    const cached = agent ? this.batches.get(key) : undefined;
+    const slug = typeof refs === "string" ? cached?.slug : tablet;
+    const ids = typeof refs === "string" ? cached?.ids : refs;
+    if (!ids || !slug || (tablet && tablet !== slug)) throw new Error("RESET: resend tablet and note IDs.");
+    if (!ids.length || ids.length > 128 || ids.some(ref => !/^(?:[a-f0-9]{6}|[a-f0-9]{12})$/.test(ref))) {
+      throw new Error("Expected 1–128 note IDs.");
+    }
+    const data = await this.snapshot(slug, Infinity);
+    if (!data) {
+      this.batches.delete(key);
+      throw new Error("Tablet not found.");
+    }
+    const notes = new Map([...data.archive, ...data.tablet.entries].map(e => [e.id, e]));
+    const rows = ids.map(ref => notes.get(ref));
+    const hashes = rows.map(e => e ? noteDigest([e]) : null);
+    const previous = since !== undefined ? cached : undefined;
+    const rev = data.tablet.rev;
+    const items = rows.map(e => e?.text ?? null);
+    let wire: string;
+    if (previous && previous.rev === since && rev >= since) {
+      const delta = Object.fromEntries(items.flatMap((text, i) =>
+        hashes[i] === previous.hashes[i] ? [] : [[i, text]]));
+      wire = rev === since && !Object.keys(delta).length ? "=" : JSON.stringify({ rev, delta });
+    } else {
+      wire = JSON.stringify({ rev, items, ...(agent && { watch }) });
+    }
+    if (agent) {
+      this.batches.delete(key);
+      this.batches.set(key, { slug, ids: [...ids], rev, hashes });
+      if (this.batches.size > 64) this.batches.delete(this.batches.keys().next().value!);
+    }
+    await this.recordMetric({ agent: caller, action: "map", tablet: slug, detail: `sources ×${ids.length}`,
+      tokensSent: estimateTokens(wire) + CERA_TOOL_SCHEMA_TOKENS });
+    return wire;
+  }
+
+  async resumeTablet(id: string, opts: { agent?: string; since?: number } = {}): Promise<string> {
+    const slug = slugify(id);
+    const agent = agentName(opts.agent || "user");
+    if (opts.since !== undefined && (!Number.isSafeInteger(opts.since) || opts.since < 0)) {
+      throw new Error("Expected a non-negative revision.");
+    }
+    const key = JSON.stringify([agent, slug]);
+    const tablet = await this.getTablet(slug);
+    if (!tablet || tablet.sealed) {
+      this.recentReads.delete(key);
+      return tablet ? `${slug} sealed` : `${slug} not found`;
+    }
+    const profile = slug === "profile" ? "" : recentProfile(await this.getTablet("profile"));
+    const state = { tablet, profile };
+    const wire = resumeWire(state, agent, opts.since, this.recentReads.get(key));
+    this.recentReads.delete(key);
+    this.recentReads.set(key, state);
+    if (this.recentReads.size > 32) this.recentReads.delete(this.recentReads.keys().next().value!);
+    const tokensSent = estimateTokens(wire) + CERA_TOOL_SCHEMA_TOKENS;
+    const baseline = TRADITIONAL_TOOL_SCHEMA_TOKENS + await this.estimateTotalCorpusTokens([tablet]);
+    await this.recordMetric({ agent, action: "map", tablet: slug, detail: `brief r${tablet.rev}`,
+      tokensSent, tokensSaved: Math.max(0, baseline - tokensSent) });
+    return wire;
+  }
+
+  async openTablet(
+    id: string,
+    opts: { agent?: string; includeArchive?: boolean } = {}
+  ): Promise<{
+    tablet: TabletView;
+    wire: string;
+    tokensSent: number;
+    tokensSaved: number;
+  } | null> {
+    const caller = agentName(opts.agent || "user");
+    const slug = slugify(id);
+    const updated = await this.withTabletLock(slug, async () => {
+      await this.ensureDirs();
+      const tablet = await this.readTablet(slug);
+      if (!tablet) return null;
+      const now = new Date().toISOString();
+      tablet.lastTouchedAt = now;
+      tablet.touchCount += 1;
+      if (tablet.sealed) {
+        // Explicit open re-warms a sealed tablet automatically.
+        tablet.sealed = false;
+      }
+      await writeFileAtomic(this.tabletPath(slug), serializeTabletMarkdown(tablet));
+      const archiveTail = opts.includeArchive ? await readTail<TabletEntry>(this.archivePath(slug), 15) : undefined;
+      return { view: await this.toView(tablet), archiveTail };
+    });
+
+    if (!updated) return null;
+    const { view, archiveTail } = updated;
+    const wire = renderTabletWire(view, { archiveTail, forAgent: caller });
+    const allTablets = await this.listTablets();
+    const tokensSent = estimateTokens(wire) + CERA_TOOL_SCHEMA_TOKENS;
+    const baseline =
+      TRADITIONAL_TOOL_SCHEMA_TOKENS + (await this.estimateTotalCorpusTokens(allTablets));
+    const tokensSaved = Math.max(0, baseline - tokensSent);
+
+    await this.recordMetric({
+      agent: caller,
+      action: "open",
+      tablet: slug,
+      detail: `rev ${view.rev} (${view.activeTokens} tok)`,
+      tokensSent,
+      tokensSaved,
+    });
+
+    return { tablet: view, wire, tokensSent, tokensSaved };
+  }
+
+  /**
+   * Append-only / patch-based write under an atomic per-tablet lock.
+   * Never overwrites another agent's entries; returns concurrentUpdates if expectedRev lags behind.
+   */
+  async saveEntry(params: {
+    coalesceRetry?: boolean;
+    createOnly?: boolean;
+    requireOpen?: boolean;
+    tablet: string;
+    text: string | string[];
+    kind?: EntryKind;
+    agent?: string;
+    summary?: string;
+    title?: string;
+    expectedRev?: number;
+    resolveIds?: string[];
+    tags?: string[];
+    slot?: number | null;
+  }): Promise<SaveResult> {
+    const slug = slugify(params.tablet);
+    const agent = agentName(params.agent || "agent");
+    const kind = params.kind ?? "fact";
+    if (!isEntryKind(kind)) throw new Error("Expected kind fact, decision, next or gotcha.");
+    const batch = Array.isArray(params.text);
+    const texts = (typeof params.text === "string" ? [params.text] : params.text).map(t => t.trim());
+    if (!texts.length || texts.some(t => !t)) throw new Error("Entry text cannot be empty.");
+    if (texts.length > 128) throw new Error("At most 128 notes per batch.");
+    const text = texts[0];
+    const resolveSet = new Set(
+      (params.resolveIds || []).map((id) => id.trim().replace(/^#/, "")).filter(Boolean)
+    );
+
+    const result = await this.withTabletLock(slug, async () => {
+      await this.ensureDirs();
+      const now = new Date().toISOString();
+      const existing = await this.readTablet(slug);
+      if (params.requireOpen && !existing) throw new Error("Tablet no longer exists.");
+      if (params.requireOpen && existing?.sealed) throw new Error("Unseal this tablet before writing.");
+      if (existing && params.createOnly) throw new Error("This tablet ID already exists. Choose another title.");
+      const tablet: Tablet = existing ?? {
+        id: slug,
+        title: params.title?.trim() || slug,
+        summary: clampText(params.summary || text, MAX_SUMMARY_CHARS),
+        slot: null,
+        pinned: slug === "profile",
+        sealed: false,
+        rev: 0,
+        tags: params.tags || [],
+        createdAt: now,
+        updatedAt: now,
+        lastTouchedAt: now,
+        touchCount: 0,
+        activeAgent: null,
+        entries: [],
+        handoffs: [],
+      };
+
+      // Detect concurrent entries added by other agents since caller's expectedRev.
+      const expected = params.expectedRev ?? tablet.rev;
+      const concurrentUpdates = tablet.entries.filter((entry) =>
+        entry.agent !== agent && entry.rev !== undefined && entry.rev > expected
+      );
+
+      // Only coalesce an immediate retry. Matching text after a different event can be intentional.
+      const last = tablet.entries.at(-1);
+      const age = last ? Date.now() - Date.parse(last.at) : Infinity;
+      if (!batch && params.coalesceRetry && age >= 0 && age <= 60_000 &&
+        last && last.rev === tablet.rev && !tablet.sealed && last.agent === agent && last.kind === kind &&
+        last.text === text && !resolveSet.size &&
+        params.slot === undefined && !params.tags && !params.title &&
+        (!params.summary || clampText(params.summary, MAX_SUMMARY_CHARS) === tablet.summary)) {
+        return { tablet: await this.toView(tablet), entry: last, duplicate: true,
+          archivedThisWrite: 0, resolvedCount: 0, concurrentUpdates };
+      }
+
+      // Cleanly archive any resolved/superseded entries (e.g. finished `next` notes) to keep active budget fresh.
+      const resolved: TabletEntry[] = [];
+      if (resolveSet.size > 0) {
+        const remaining: TabletEntry[] = [];
+        for (const e of tablet.entries) {
+          if (resolveSet.has(e.id)) resolved.push(e);
+          else remaining.push(e);
+        }
+        tablet.entries = remaining;
+        if (resolved.some(e => tablet.summary === clampText(e.text, MAX_SUMMARY_CHARS))) {
+          tablet.summary = "";
+        }
+      }
+
+      const entries = texts.map((body, i) => ({
+        id: shortId(), rev: tablet.rev + i + 1, kind, text: body, agent, at: now,
+      }));
+      const entry = entries[entries.length - 1];
+      const overflow: TabletEntry[] = [];
+      for (const note of entries) {
+        tablet.entries.push(note);
+        if (params.summary || !tablet.summary || kind === "next" || kind === "decision") {
+          tablet.summary = clampText(params.summary || note.text, MAX_SUMMARY_CHARS);
+        }
+        overflow.push(...coolOverflow(tablet));
+      }
+      if (params.title) tablet.title = clampText(params.title, 64) || existing?.title || slug;
+      if (params.tags && params.tags.length > 0) {
+        tablet.tags = Array.from(new Set([...tablet.tags, ...params.tags])).slice(0, 8);
+      }
+
+      tablet.sealed = false;
+      tablet.rev += entries.length;
+      tablet.updatedAt = now;
+      tablet.lastTouchedAt = now;
+      tablet.touchCount += 1;
+      tablet.activeAgent = { agent, note: clampText(entry.text, 72), at: now };
+
+      const toArchive = [...resolved, ...overflow];
+      const requested = !existing && params.slot === undefined ? "auto" : params.slot;
+      await this.persistTablet(tablet, requested, toArchive, entries.length);
+      return {
+        tablet: await this.toView(tablet),
+        entry,
+        ...(batch && { batch: entries }),
+        archivedThisWrite: overflow.length,
+        resolvedCount: resolved.length,
+        concurrentUpdates,
+      };
+    });
+
+    if (result.duplicate) return result;
+    const tokensSent = estimateTokens(texts.join("\n")) + 40;
+    await this.recordMetric({
+      agent,
+      action: "save",
+      tablet: slug,
+      detail: `[${kind}]${batch ? " ×" + texts.length : ""} ${clampText(text, 64)}`,
+      tokensSent,
+      tokensSaved: 450,
+    });
+
+    return result;
+  }
+
+  async addHandoff(params: {
+    tablet: string;
+    from: string;
+    requireOpen?: boolean;
+    to: string;
+    task: string;
+  }): Promise<{ tablet: TabletView; handoff: Handoff }> {
+    const slug = slugify(params.tablet);
+    const from = agentName(params.from || "agent");
+    const to = agentName(params.to || "any");
+    const task = clampText(params.task, MAX_ENTRY_CHARS);
+    if (!task) throw new Error("Handoff task cannot be empty.");
+
+    const out = await this.withTabletLock(slug, async () => {
+      await this.ensureDirs();
+      const now = new Date().toISOString();
+      const existing = await this.readTablet(slug);
+      if (params.requireOpen && !existing) throw new Error("Tablet no longer exists.");
+      if (params.requireOpen && existing?.sealed) throw new Error("Unseal this tablet before writing.");
+      const tablet: Tablet = existing ?? {
+        id: slug,
+        title: slug,
+        summary: clampText(`Handoff -> ${to}: ${task}`, MAX_SUMMARY_CHARS),
+        slot: null,
+        pinned: false,
+        sealed: false,
+        rev: 0,
+        tags: [],
+        createdAt: now,
+        updatedAt: now,
+        lastTouchedAt: now,
+        touchCount: 0,
+        activeAgent: null,
+        entries: [],
+        handoffs: [],
+      };
+
+      const handoff: Handoff = {
+        id: shortId(),
+        from,
+        to,
+        task,
+        status: "open",
+        createdAt: now,
+      };
+      tablet.handoffs.push(handoff);
+      tablet.sealed = false;
+      tablet.rev += 1;
+      tablet.updatedAt = now;
+      tablet.lastTouchedAt = now;
+      tablet.touchCount += 1;
+      await writeFileAtomic(this.tabletPath(slug), serializeTabletMarkdown(tablet));
+      return { tablet: await this.toView(tablet), handoff };
+    });
+
+    await this.recordMetric({
+      agent: from,
+      action: "handoff",
+      tablet: slug,
+      detail: `${from} -> ${to}: ${clampText(task, 60)}`,
+      tokensSent: estimateTokens(task) + 35,
+      tokensSaved: 800,
+    });
+
+    return out;
+  }
+
+  async setHandoffProgress(params: {
+    tablet: string; handoffId: string; agent: string; stage: "received" | "working" | "release";
+  }): Promise<TabletView> {
+    const slug = slugify(params.tablet);
+    const agent = agentName(params.agent);
+    const { handoffId, stage } = params;
+    if (agent === "any" || !["received", "working", "release"].includes(stage)) {
+      throw new Error("Provide an individual agent and a valid task stage.");
+    }
+    const result = await this.withTabletLock(slug, async () => {
+      const tablet = await this.readTablet(slug);
+      const task = tablet?.handoffs.find(h => h.id === handoffId);
+      if (!tablet || tablet.sealed || !task || task.status !== "open") throw new Error("No such open task on an unsealed tablet.");
+      const owner = task.progress?.owner ?? task.to;
+      if (owner !== "any" && owner !== agent) throw new Error(`Task assigned to ${owner}.`);
+      if (stage === (task.progress?.stage ?? "release")) return { view: await this.toView(tablet), changed: false };
+      if (stage === "received" && task.progress?.stage === "working") throw new Error("Task already in progress.");
+      const at = new Date().toISOString();
+      if (stage === "release") delete task.progress;
+      else task.progress = { owner: agent, stage, at };
+      tablet.updatedAt = tablet.lastTouchedAt = at;
+      tablet.rev++;
+      await this.persistTablet(tablet);
+      return { view: await this.toView(tablet), changed: true };
+    });
+    if (result.changed) await this.recordMetric({ agent, action: "handoff", tablet: slug, detail: `${stage} #${handoffId}` });
+    return result.view;
+  }
+
+  async completeHandoff(params: {
+    tablet: string;
+    handoffId: string;
+    agent?: string;
+  }): Promise<TabletView | null> {
+    const slug = slugify(params.tablet);
+    const agent = agentName(params.agent || "agent");
+    const updated = await this.withTabletLock(slug, async () => {
+      const tablet = await this.readTablet(slug);
+      if (!tablet) return null;
+      const target = tablet.handoffs.find((h) => h.id === params.handoffId);
+      if (!target) return null;
+      if (target.status === "done") return { tablet: await this.toView(tablet), changed: false };
+      if (target.progress && target.progress.owner !== agent && agent !== "console") {
+        throw new Error(`Task assigned to ${target.progress.owner}.`);
+      }
+      const now = new Date().toISOString();
+      target.status = "done";
+      target.doneAt = now;
+      // Retain the most recently completed tasks, even when completed out of order.
+      const expired = new Set(tablet.handoffs
+        .filter(h => h.status === "done" && h !== target)
+        .sort((a, b) => (b.doneAt ?? "").localeCompare(a.doneAt ?? ""))
+        .slice(9));
+      tablet.handoffs = tablet.handoffs.filter(h => !expired.has(h));
+      if (tablet.summary === clampText(`Handoff -> ${target.to}: ${target.task}`, MAX_SUMMARY_CHARS)) {
+        tablet.summary = "";
+      }
+      tablet.rev += 1;
+      tablet.updatedAt = now;
+      tablet.lastTouchedAt = now;
+      await writeFileAtomic(this.tabletPath(slug), serializeTabletMarkdown(tablet));
+      return { tablet: await this.toView(tablet), changed: true };
+    });
+
+    if (!updated) return null;
+    if (!updated.changed) return updated.tablet;
+    await this.recordMetric({
+      agent,
+      action: "done",
+      tablet: slug,
+      detail: `completed handoff #${params.handoffId}`,
+    });
+    return updated.tablet;
+  }
+
+  async updateTabletState(
+    id: string,
+    patch: {
+      slot?: number | null;
+      pinned?: boolean;
+      sealed?: boolean;
+      reheat?: boolean;
+      resolveNext?: string;
+      title?: string;
+      summary?: string;
+    }
+  ): Promise<TabletView | null> {
+    const slug = slugify(id);
+    const updated = await this.withTabletLock(slug, async () => {
+      const tablet = await this.readTablet(slug);
+      if (!tablet) return null;
+      const now = new Date().toISOString();
+      const resolved: TabletEntry[] = [];
+      if (patch.resolveNext) {
+        const index = tablet.entries.findIndex(e => e.id === patch.resolveNext && e.kind === "next");
+        if (index < 0) throw new Error("Next step is no longer active.");
+        const [entry] = tablet.entries.splice(index, 1);
+        resolved.push(entry);
+        if (tablet.activeAgent?.at === entry.at && tablet.activeAgent.agent === entry.agent) {
+          const last = tablet.entries.at(-1);
+          tablet.activeAgent = last ? { agent: last.agent, at: last.at, note: clampText(last.text, 72) } : null;
+        }
+        if (tablet.summary === clampText(entry.text, MAX_SUMMARY_CHARS)) tablet.summary = "";
+      }
+      if (patch.pinned !== undefined) tablet.pinned = patch.pinned;
+      if (patch.sealed !== undefined) {
+        tablet.sealed = patch.sealed;
+        if (patch.sealed) tablet.slot = null;
+      }
+      if (patch.reheat) {
+        tablet.sealed = false;
+        tablet.lastTouchedAt = now;
+        tablet.touchCount += 1;
+      }
+      if (patch.title !== undefined) tablet.title = clampText(patch.title, 64) || tablet.title;
+      if (patch.summary !== undefined) tablet.summary = clampText(patch.summary, MAX_SUMMARY_CHARS);
+      tablet.rev += 1;
+      tablet.updatedAt = now;
+      if (patch.summary !== undefined) resolved.push(...coolOverflow(tablet));
+      await this.persistTablet(tablet, patch.slot, resolved);
+      return this.toView(tablet);
+    });
+
+    if (!updated) return null;
+    if (patch.sealed !== undefined) {
+      await this.recordMetric({
+        agent: "console",
+        action: patch.sealed ? "seal" : "reheat",
+        tablet: slug,
+        detail: patch.sealed ? "tablet sealed (0 tokens)" : "tablet unsealed",
+      });
+    } else if (patch.reheat) {
+      await this.recordMetric({
+        agent: "console",
+        action: "reheat",
+        tablet: slug,
+        detail: "tablet reheated",
+      });
+    } else if (patch.slot !== undefined) {
+      await this.recordMetric({
+        agent: "console",
+        action: "slot",
+        tablet: slug,
+        detail: patch.slot ? `mounted in slot ${patch.slot}` : "ejected to shelf",
+      });
+    }
+    return updated;
+  }
+
+  async deleteTablet(id: string): Promise<boolean> {
+    const slug = slugify(id);
+    if (slug !== id) throw new Error("Use the exact tablet ID to delete it.");
+    return this.withTabletLock(slug, async () => {
+      if (!await this.readTablet(slug)) return false;
+      try {
+        await fs.unlink(this.tabletPath(slug));
+        await fs.unlink(this.archivePath(slug)).catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  async getStats(): Promise<CeraStats> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.statsPath, "utf8");
+      const stats = JSON.parse(raw.replace(/^\uFEFF/, "")) as CeraStats;
+      const valid = (n: number) => Number.isFinite(n) && n >= 0;
+      if (!stats || (stats.mcp !== undefined && (!stats.mcp ||
+        ![stats.mcp.calls, stats.mcp.arguments, stats.mcp.replies].every(valid))) ||
+        ![stats.totalCalls, stats.ceraTokensSent, stats.baselineTokensEstimated,
+        stats.tokensSaved, stats.savingsPct].every(valid) || !stats.byAgent ||
+        typeof stats.byAgent !== "object" || Array.isArray(stats.byAgent) ||
+        Object.values(stats.byAgent).some(m => !m ||
+          ![m.reads, m.writes, m.handoffs, m.tokensSent, m.tokensSaved].every(valid))) {
+        throw new Error("Invalid stats");
+      }
+      return stats;
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      return {
+        ...(!missing && { warning: "Usage unavailable. Could not read stats.json. File left unchanged." }),
+        totalCalls: 0,
+        ceraTokensSent: 0,
+        baselineTokensEstimated: 0,
+        tokensSaved: 0,
+        savingsPct: 0,
+        byAgent: {},
+        updatedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async getActivity(limit = 30): Promise<ActivityEvent[]> {
+    return (await readTail<ActivityEvent>(this.activityPath, limit)).reverse();
+  }
+
+  // Separate from modeled savings and legacy operation counts. Never persist argument text here.
+  async recordMcpPayload(args: object, text: string): Promise<void> {
+    const { countTokens } = await import("./tokens.js");
+    const input = countTokens(JSON.stringify(args));
+    const output = countTokens(text);
+    await withFileLock(this.lockPath("metrics"), async () => {
+      const stats = await this.getStats();
+      if (stats.warning) return;
+      const totals = stats.mcp ??= { calls: 0, arguments: 0, replies: 0 };
+      totals.calls++;
+      totals.arguments += input;
+      totals.replies += output;
+      stats.updatedAt = new Date().toISOString();
+      await writeFileAtomic(this.statsPath, JSON.stringify(stats, null, 2));
+    });
+  }
+
+  private async recordMetric(evt: Omit<ActivityEvent, "at">): Promise<void> {
+    const now = new Date().toISOString();
+    const fullEvt: ActivityEvent = { at: now, ...evt };
+
+    await withFileLock(this.lockPath("metrics"), async () => {
+      await this.ensureDirs();
+      const stats = await this.getStats();
+      if (stats.warning) {
+        console.warn(stats.warning);
+        await appendRows(this.activityPath, [fullEvt]);
+        return;
+      }
+      stats.totalCalls += 1;
+      const sent = evt.tokensSent || 0;
+      const saved = evt.tokensSaved || 0;
+      stats.ceraTokensSent += sent;
+      stats.tokensSaved += saved;
+      stats.baselineTokensEstimated += sent + saved;
+      stats.savingsPct =
+        stats.baselineTokensEstimated > 0
+          ? Math.round((stats.tokensSaved / stats.baselineTokensEstimated) * 1000) / 10
+          : 0;
+      stats.updatedAt = now;
+
+      const ag = Object.hasOwn(stats.byAgent, evt.agent) ? stats.byAgent[evt.agent] : {
+        reads: 0,
+        writes: 0,
+        handoffs: 0,
+        tokensSent: 0,
+        tokensSaved: 0,
+        lastSeen: now,
+      };
+      if (evt.action === "map" || evt.action === "open") ag.reads += 1;
+      if (evt.action === "save") ag.writes += 1;
+      if (evt.action === "handoff" || evt.action === "done") ag.handoffs += 1;
+      ag.tokensSent += sent;
+      ag.tokensSaved += saved;
+      ag.lastSeen = now;
+      stats.byAgent = { ...stats.byAgent, [evt.agent]: ag };
+
+      await writeFileAtomic(this.statsPath, JSON.stringify(stats, null, 2));
+      await appendRows(this.activityPath, [fullEvt]);
+    }).catch((error: NodeJS.ErrnoException) => {
+      // A caller retrying an already committed save would duplicate the entry.
+      console.warn(`Could not record Cera usage (${error.code || "metrics error"}).`);
+    });
+  }
+}

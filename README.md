@@ -35,8 +35,10 @@ See [comparison and scale results](CERA-COMPARISON.md) (Turkish). Run `node scri
 ## Quick Start (1-time setup)
 
 ```bash
-# Install directly from the latest GitHub Release (works on npm 12+)
-npm install -g https://github.com/lingobuilds/cera/releases/download/v0.1.0/cera-memory-0.1.0.tgz
+# Download the prebuilt v0.1.0 release tarball and install globally
+# (On Windows PowerShell 5.1, use `curl.exe -fLO ...`)
+curl -fLO https://github.com/lingobuilds/cera/releases/download/v0.1.0/cera-memory-0.1.0.tgz
+npm install -g ./cera-memory-0.1.0.tgz
 
 # 1. Auto-detect and link all installed AI agents (offers to open the console)
 cera init
